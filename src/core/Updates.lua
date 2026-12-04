@@ -3,8 +3,9 @@ local R=require('src.core.Rules')
 local default_roster=require('src.core.AllianceRoster')
 local Http=require('src.utils.AsyncHttpRequest')
 local json=require('dkjson')
-local U={version='1.2.0',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
+local U={version='1.2.1',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
 local base='https://garries420.github.io/LeoneMenu/'
+local skin_base='https://leone.lol/'
 local menu_url=base..'LeoneMenu.lua'
 local cache='config/Leone Menu/alliance-skins.html'
 local staged,completed,http_request
@@ -37,21 +38,26 @@ function U.check_skins(manual)
         U.skins_busy=false
         if manual then msg(U.skins_status) end
     end
-    local function unavailable() finish('Using the last available alliance skin list') end
-    request(base..'skins/latest.json',20,function(res)
-        local m=res.status_code==200 and json.decode(res.text)
-        if type(m)~='table' or type(m.version)~='number' or m.version%1~=0 or type(m.path)~='string'
-            or not m.path:match('^skins/alliance%-skins%-%d%d%d%d%-%d%d%-%d%d_%d%d%-%d%d%-%d%d_CES?T%.html$')
-            or type(m.sha256)~='string' or #m.sha256~=64 or not m.sha256:match('^%x+$') then return unavailable() end
-        if m.version<=U.alliance.version and U.alliance.date then return finish('Alliance skins are current') end
-        request(base..m.path,20,function(page)
-            local parsed=page.status_code==200 and U.sha256(page.text)==m.sha256:lower() and R.alliance(page.text)
-            if not parsed or not parsed.date or not parsed.roster or parsed.version~=m.version or parsed.version<U.alliance.version then return unavailable() end
-            if not Config.write(cache,page.text) then return finish('Could not save skin update; previous list retained') end
-            U.alliance=parsed
-            finish('Alliance skins updated')
+    local function check_feed(feed,unavailable)
+        request(feed..'skins/latest.json',20,function(res)
+            local m=res.status_code==200 and json.decode(res.text)
+            if type(m)~='table' or type(m.version)~='number' or m.version%1~=0 or type(m.path)~='string'
+                or not m.path:match('^skins/alliance%-skins%-%d%d%d%d%-%d%d%-%d%d_%d%d%-%d%d%-%d%d_CES?T%.html$')
+                or type(m.sha256)~='string' or #m.sha256~=64 or not m.sha256:match('^%x+$') then return unavailable() end
+            if m.version<U.alliance.version then return unavailable() end
+            if m.version==U.alliance.version and U.alliance.date then return finish('Alliance skins are current') end
+            request(feed..m.path,20,function(page)
+                local parsed=page.status_code==200 and U.sha256(page.text)==m.sha256:lower() and R.alliance(page.text)
+                if not parsed or not parsed.date or not parsed.roster or parsed.version~=m.version or parsed.version<U.alliance.version then return unavailable() end
+                if not Config.write(cache,page.text) then return finish('Could not save skin update; previous list retained') end
+                U.alliance=parsed
+                finish('Alliance skins updated')
+            end,unavailable)
         end,unavailable)
-    end,unavailable)
+    end
+    check_feed(skin_base,function()
+        check_feed(base,function() finish('Using the last available alliance skin list') end)
+    end)
 end
 local function download(manifest)
     U.status='Downloading version '..manifest.version
