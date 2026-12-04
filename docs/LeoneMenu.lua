@@ -6504,8 +6504,9 @@ local R=require('src.core.Rules')
 local default_roster=require('src.core.AllianceRoster')
 local Http=require('src.utils.AsyncHttpRequest')
 local json=require('dkjson')
-local U={version='1.2.0',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
+local U={version='1.2.1',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
 local base='https://garries420.github.io/LeoneMenu/'
+local skin_base='https://leone.lol/'
 local menu_url=base..'LeoneMenu.lua'
 local cache='config/Leone Menu/alliance-skins.html'
 local staged,completed,http_request
@@ -6538,21 +6539,26 @@ function U.check_skins(manual)
         U.skins_busy=false
         if manual then msg(U.skins_status) end
     end
-    local function unavailable() finish('Using the last available alliance skin list') end
-    request(base..'skins/latest.json',20,function(res)
-        local m=res.status_code==200 and json.decode(res.text)
-        if type(m)~='table' or type(m.version)~='number' or m.version%1~=0 or type(m.path)~='string'
-            or not m.path:match('^skins/alliance%-skins%-%d%d%d%d%-%d%d%-%d%d_%d%d%-%d%d%-%d%d_CES?T%.html$')
-            or type(m.sha256)~='string' or #m.sha256~=64 or not m.sha256:match('^%x+$') then return unavailable() end
-        if m.version<=U.alliance.version and U.alliance.date then return finish('Alliance skins are current') end
-        request(base..m.path,20,function(page)
-            local parsed=page.status_code==200 and U.sha256(page.text)==m.sha256:lower() and R.alliance(page.text)
-            if not parsed or not parsed.date or not parsed.roster or parsed.version~=m.version or parsed.version<U.alliance.version then return unavailable() end
-            if not Config.write(cache,page.text) then return finish('Could not save skin update; previous list retained') end
-            U.alliance=parsed
-            finish('Alliance skins updated')
+    local function check_feed(feed,unavailable)
+        request(feed..'skins/latest.json',20,function(res)
+            local m=res.status_code==200 and json.decode(res.text)
+            if type(m)~='table' or type(m.version)~='number' or m.version%1~=0 or type(m.path)~='string'
+                or not m.path:match('^skins/alliance%-skins%-%d%d%d%d%-%d%d%-%d%d_%d%d%-%d%d%-%d%d_CES?T%.html$')
+                or type(m.sha256)~='string' or #m.sha256~=64 or not m.sha256:match('^%x+$') then return unavailable() end
+            if m.version<U.alliance.version then return unavailable() end
+            if m.version==U.alliance.version and U.alliance.date then return finish('Alliance skins are current') end
+            request(feed..m.path,20,function(page)
+                local parsed=page.status_code==200 and U.sha256(page.text)==m.sha256:lower() and R.alliance(page.text)
+                if not parsed or not parsed.date or not parsed.roster or parsed.version~=m.version or parsed.version<U.alliance.version then return unavailable() end
+                if not Config.write(cache,page.text) then return finish('Could not save skin update; previous list retained') end
+                U.alliance=parsed
+                finish('Alliance skins updated')
+            end,unavailable)
         end,unavailable)
-    end,unavailable)
+    end
+    check_feed(skin_base,function()
+        check_feed(base,function() finish('Using the last available alliance skin list') end)
+    end)
 end
 local function download(manifest)
     U.status='Downloading version '..manifest.version
@@ -6734,7 +6740,7 @@ package.preload['src.main'] = function()
 __luapack_timestamp = __luapack_timestamp
 
 script_name("Leone Menu")
-script_version("1.2.0")
+script_version("1.2.1")
 script_authors("Kev", "Futurestunt", "Garry")
 
 local bit = require("bit")
@@ -10885,7 +10891,7 @@ local ready, mismatch = package_check.check({
     ["resource/Leone Menu/tshirt.png"] = "27393db39381a38dc1bae7d9bbeaf6d10ea1d93480162f9d3f52cb05fade7021",
 })
 if not ready then
-    package_check.recover("1.2.0", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
+    package_check.recover("1.2.1", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
     return
 end
 return require('src.main')

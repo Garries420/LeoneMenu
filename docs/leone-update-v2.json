@@ -1,7 +1,7 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.1",
   "runtime": 5,
   "package": "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08",
   "url": "https://garries420.github.io/LeoneMenu/LeoneMenu.lua",
-  "sha256": "f179eb85359b8844802cc7d54dc34d8dd13de953e7c026b6447fbfe2d271bd51"
+  "sha256": "e4a80ef588b403aba49d9ac27eb377cc8dd64eb6b833fee09e8a7152ae2bf672"
 }
