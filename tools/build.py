@@ -29,7 +29,7 @@ for name in ['leone-logo.png','tshirt.png']: shutil.copy2(root/'assets'/name,ass
 for name in ['modloadedin.mp3','Sniperwarning.mp3']: shutil.copy2(root/'input'/name,assets/name)
 (stage/'README.txt').write_text(
     f'Leone Menu V{version}\n\n'
-    '1. Close GTA San Andreas.\n'
+    '1. CLOSE GTA SAN ANDREAS BEFORE INSTALLING.\n'
     '2. Copy the moonloader folder into the main GTA folder where gta_sa.exe is located.\n'
     '3. Merge the folders and choose Replace if Windows asks.\n'
     '4. Start SA-MP and type /leone in chat.\n\n'
@@ -43,13 +43,19 @@ shutil.copy2(root/'github-ready'/'alliance-skins.html',assets/'alliance-skins.ht
 required_files={p.relative_to(moon).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted(moon.rglob('*')) if p.is_file() and p!=assets/'alliance-skins.html'}
 fingerprint=hashlib.sha256(json.dumps(required_files,sort_keys=True).encode()).hexdigest()
+note=release['note']
+assert note and len(note)<=100 and note.isascii() and all(32<=ord(c)<127 and c not in '{}' for c in note)
+assert f'script_version("{version}")' in (root/'src/main.lua').read_text(encoding='utf-8')
+assert f"version='{version}',runtime={release['runtime']}" in (root/'src/core/Updates.lua').read_text(encoding='utf-8')
 modules=sorted((root/'src').rglob('*.lua'))
 text='-- LEONE_MENU_BUNDLE\n-- Leone Menu is built on Sputnik by Kev and Futurestunt. Modified by Garry.\n'
 text+="package.preload['upmimgui'] = function() return require('leone.upmimgui') end\n"
 for f in modules:
     name='.'.join(f.relative_to(root).with_suffix('').parts)
     text+="\npackage.preload['"+name+"'] = function()\n"+f.read_text(encoding='utf-8')+'\nend\n'
-text+="\nlocal package_check = require('src.core.Package')\nlocal ready, mismatch = package_check.check({\n"
+text+="\nlocal package_check = require('src.core.Package')\n"
+text+=f'package_check.count={len(required_files)}\npackage_check.note={json.dumps(note)}\n'
+text+="local ready, mismatch = package_check.check({\n"
 for path,digest in required_files.items():
     text+=f'    [{json.dumps(path)}] = "{digest}",\n'
 text+=f'}})\nif not ready then\n    package_check.recover("{version}", "{fingerprint}", mismatch)\n    return\nend\n'
@@ -57,6 +63,7 @@ text+="return require('src.main')\n"
 (moon/'LeoneMenu.lua').write_text(text,encoding='utf-8',newline='\n')
 gh=root/'github-ready';shutil.copy2(moon/'LeoneMenu.lua',gh/'LeoneMenu.lua')
 manifest={'version':version,'runtime':release['runtime'],'package':fingerprint,
+          'files':len(required_files),'note':note,
           'url':'https://garries420.github.io/LeoneMenu/LeoneMenu.lua','sha256':hashlib.sha256((moon/'LeoneMenu.lua').read_bytes()).hexdigest()}
 (gh/'leone-update-v2.json').write_text(json.dumps(manifest,indent=2)+'\n')
 (root/'dist').mkdir(exist_ok=True)

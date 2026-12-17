@@ -180,7 +180,15 @@ local function begin(kind,args)
     pending={kind=kind,slot=slot,stage='initial',polls=0,deadline=deadline}
     if not reuse then query() end
 end
+function V:startup_state()
+    return {requested=startup_requested==true,spawned_at=spawned_at}
+end
 function V:register()
+    local state=shared.update_session and shared.update_session.vehicle
+    if type(state)=='table' then
+        startup_requested=state.requested==true
+        if type(state.spawned_at)=='number' then spawned_at=state.spawned_at end
+    end
     local saved=Config.read(cache_file)
     if saved then
         local decoded=require('dkjson').decode(saved)

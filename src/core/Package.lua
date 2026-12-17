@@ -3,17 +3,37 @@ local open_browser=require('src.utils.Browser')
 local Package={}
 
 local release_url='https://github.com/Garries420/LeoneMenu/releases/latest'
-local title='Leone Menu - Required update'
-local body=table.concat({
-    '{FF3333}CLOSE GTA BEFORE INSTALLING',
-    '',
-    '{FFFFFF}This version needs updated Leone Menu files.',
-    '{FFFF55}Download the latest RAR from GitHub.',
-    '{FFFFFF}Close GTA completely. Extract the moonloader folder into',
-    'your GTA folder and choose Replace when asked.',
-    '',
-    'Press OK to open the release page in your browser.'
-},'\n')
+local function show_link()
+    sampAddChatMessage('{1E3348}[Leone Menu] {FFFFFF}Full package required. '..release_url,-1)
+end
+local function open_release()
+    local ok,opened=pcall(open_browser,release_url)
+    if not ok or not opened then show_link() end
+end
+
+function Package.prompt(version,recovery,acknowledge)
+    local reason=recovery and 'Required files are missing or have changed.'
+        or 'This update adds files that the Lua updater cannot install.'
+    local body=table.concat({
+        '{FF4444}CLOSE GTA BEFORE INSTALLING',
+        '',
+        '{FFFFFF}'..reason,
+        '',
+        '{90B9FF}1. {FFFFFF}Download the latest {FFE29A}Leone Menu RAR{FFFFFF} from GitHub.',
+        '{90B9FF}2. {FFFFFF}Close GTA San Andreas completely.',
+        '{90B9FF}3. {FFFFFF}Extract the {FFE29A}moonloader{FFFFFF} folder into your GTA folder.',
+        '    Merge the folders and choose {FFE29A}Replace{FFFFFF} when asked.',
+        '',
+        recovery and '{BDC9DB}Type /leone to reopen the download page.'
+            or '{BDC9DB}You can keep playing on your current version until then.'
+    },'\n')
+    local dialogs=require('src.ui.Dialogs')
+    dialogs.cancel('package_update')
+    dialogs.show('Leone Menu '..version..' - Full package required',body,0,'GitHub',function()
+        if acknowledge then acknowledge() end
+        open_release()
+    end,false,nil,'package_update')
+end
 
 function Package.check(files)
     for path,digest in pairs(files) do
@@ -36,23 +56,15 @@ function Package.recover(version,fingerprint,path)
             local absolute=Files.path(folder)
             if not doesDirectoryExist(absolute) then createDirectory(absolute) end
         end
-        local function show_link()
-            sampAddChatMessage('{1E3348}[Leone Menu] {FFFFFF}Full package required. Close GTA before installing. '..release_url,-1)
-        end
-        local function open_release()
-            local ok,opened=pcall(open_browser,release_url)
-            if not ok or not opened then show_link() end
-        end
         sampRegisterChatCommand('leone',open_release)
         local acknowledgement=directory..'/package-warning-'..fingerprint..'.txt'
         if Files.read(acknowledgement)~='acknowledged\n' then
             while not sampIsLocalPlayerSpawned() or not doesCharExist(PLAYER_PED) or isCharInAnyCar(PLAYER_PED) do wait(250) end
             local Dialogs=require('src.ui.Dialogs')
             Dialogs.start(true)
-            Dialogs.show(title,body,0,'OK',function()
+            Package.prompt(version,true,function()
                 Files.write(acknowledgement,'acknowledged\n')
-                open_release()
-            end,true)
+            end)
         else
             show_link()
         end

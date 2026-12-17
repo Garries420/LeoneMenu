@@ -401,6 +401,10 @@ function Turfs:get_all_turfs()
     return _turfs
 end
 
+function Turfs:update_snapshot()
+    return require('src.core.UpdateHandoff').snapshot(_turfs,_active_turf_war)
+end
+
 function Turfs:register()
     carboneum.load(CONFIG_PATH, _config)
     _config.overlay.display_inside_interiors=nil
@@ -411,7 +415,10 @@ function Turfs:register()
     _register_commands()
 
     _active_turf_war.refresh_timer:pause()
-    samp_send_hidden_command("turfs")
+    local state=shared.update_session
+    if not (state and require('src.core.UpdateHandoff').restore(state.turfs,_turfs,false,_start_turf_war)) then
+        samp_send_hidden_command("turfs")
+    end
 
 
 end

@@ -77,6 +77,11 @@ function E:stop_startup_audio()
     if stream then releaseAudioStream(stream) end
 end
 function E:loaded(on_ready)
+    if shared.update_session then
+        state.loaded_until=os.clock()
+        Frequency:loaded()
+        return
+    end
     lua_thread.create(function()
         while not startup_ready() do wait(100) end
         wait(1000)

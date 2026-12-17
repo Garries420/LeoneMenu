@@ -15,7 +15,7 @@ local sections={
     {'backup','Portable Radio','Show frequency in chat messages','Checks /fmotd for alliance frequency and changes freq'},
     {'backup','Position & Appearance##backup','Backup overlay position','Draw a background','Draw a border'},
     {'backup','Style Properties##backup','Font size','Padding','Border Thickness','Rounding'},
-    {'blackmarket','Blackmarket','Select mode - /bms','Purchase keybind','Current Mode','Purchase gap (ms)',
+    {'blackmarket','Blackmarket','Select mode - /bms','Purchase keybind','Current Mode','Purchase gap (ms)','Mute fountains in Maximus Club',
         'Deagle + Health & Vest','Deagle + Sniper + Health & Vest',
         'Deagle + Spas12 + Health & Vest','Deagle + Sniper + Spas12 + Health & Vest'},
     {'find','Autofind','Find Player - /af','Cohort Player - /afco','Adjust Cooldown - /afcd','Suggested Cooldown'},

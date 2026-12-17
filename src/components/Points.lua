@@ -330,6 +330,10 @@ function Points:get_point_data(name)
     return _points[name]
 end
 
+function Points:update_snapshot()
+    return require('src.core.UpdateHandoff').snapshot(_points,_active_point_war)
+end
+
 function Points:register()
     carboneum.load(CONFIG_PATH, _config)
     -- Automatic captures require a fresh opt-in after each script load.
@@ -341,7 +345,10 @@ function Points:register()
     _search_point_3d_text()
 
     _active_point_war.refresh_timer:pause()
-    samp_send_hidden_command("points")
+    local state=shared.update_session
+    if not (state and require('src.core.UpdateHandoff').restore(state.points,_points,true,_start_point_war)) then
+        samp_send_hidden_command("points")
+    end
 
 
 end

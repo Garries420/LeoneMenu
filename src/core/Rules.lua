@@ -70,6 +70,11 @@ end
 function R.in_box(x,y,b)
     return x>=b.min_x and x<=b.max_x and y>=b.min_y and y<=b.max_y
 end
+-- The main Black Market interior. Other markets have different coordinates.
+function R.in_maximus_club(x,y,z)
+    return z>=3091.9492 and z<=3118.9231 and x>=-838.8387 and x<=-788.4310
+        and y>=1084.3008 and y<=1159.1694
+end
 function R.matches(query,players)
     local exact,partial={},{}
     query=query:lower():gsub(' ','_')

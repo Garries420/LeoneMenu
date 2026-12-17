@@ -9,7 +9,7 @@ local D=require('src.ui.Dialogs')
 local MainWindow=require('src.ui.MainWindow')
 local E={}
 local MIN_PURCHASE_GAP=250
-local cfg={enabled=imgui.new.bool(true),keys={},mode=imgui.new.int(1),delay=imgui.new.int(MIN_PURCHASE_GAP),delay_revision=0}
+local cfg={enabled=imgui.new.bool(true),mute_fountains=imgui.new.bool(true),keys={},mode=imgui.new.int(1),delay=imgui.new.int(MIN_PURCHASE_GAP),delay_revision=0}
 local file='config/Leone Menu/blackmarket.json'
 local names={'Deagle + HP & Vest','Deagle + Sniper + HP & Vest','Deagle + Spas12 + HP & Vest','Deagle + Sniper + Spas12 + HP & Vest'}
 local loadouts={{24},{24,34},{24,27},{24,27,34}}
@@ -167,6 +167,7 @@ function E:register()
     end,function()stop('Blackmarket purchase cancelled.')end)
     shared.event_handler:register('PED_TICK',function()return pending and os.clock()>pending.deadline end,
         function()stop(pending.phase=='await_confirmation' and 'Blackmarket purchase was not confirmed; purchase stopped.' or 'Blackmarket timed out; purchase stopped.')end)
+    require('src.components.ClubFountains').register(shared.event_handler,cfg.mute_fountains)
     MainWindow:add_page('blackmarket',{title='Blackmarket',icon=fa('GUN'),render_function=function() E:render_ui_settings() end})
 end
 function E:save_config() return Config.save(file,cfg) end
@@ -184,6 +185,9 @@ function E:render_ui_settings()
         imgui.Separator();imgui.Text('Current Mode');imgui.SameLine(width-160);imgui.SetNextItemWidth(160);imgui.InputInt('##bm_mode',cfg.mode);cfg.mode[0]=math.max(1,math.min(4,cfg.mode[0]))
         imgui.Separator()
         imgui.Text('Purchase gap (ms)');imgui.SameLine(width-160);imgui.SetNextItemWidth(160);imgui.InputInt('##bm_delay',cfg.delay);cfg.delay[0]=math.max(MIN_PURCHASE_GAP,math.min(5000,cfg.delay[0]))
+        imgui.Separator()
+        H.toggle('Mute fountains in Maximus Club','bm_fountains',cfg.mute_fountains,width,
+            'Silences the five fountain locations while you are inside Maximus Club. Other game sounds stay on.')
     end)
 end
 return E

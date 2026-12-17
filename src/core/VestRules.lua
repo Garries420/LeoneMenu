@@ -10,8 +10,7 @@ local small_markets={
 }
 
 function V.in_market(x,y,z)
-    if z>=3091.9492 and z<=3118.9231 and x>=-838.8387 and x<=-788.4310
-        and y>=1084.3008 and y<=1159.1694 then return true end
+    if R.in_maximus_club(x,y,z) then return true end
     for _,p in ipairs(small_markets) do
         if math.abs(z-p[3])<=12 and (x-p[1])^2+(y-p[2])^2<=36^2 then return true end
     end

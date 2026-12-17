@@ -3,7 +3,7 @@
 __luapack_timestamp = __luapack_timestamp
 
 script_name("Leone Menu")
-script_version("1.2.1")
+script_version("1.2.2")
 script_authors("Kev", "Futurestunt", "Garry")
 
 local bit = require("bit")
@@ -229,6 +229,7 @@ local components = {
 }
 
 local function initialize_components()
+    local ok=true
     for _, pair in ipairs(components) do
         local component = pair.component
         local overlay = pair.overlay
@@ -238,6 +239,7 @@ local function initialize_components()
                 component:register()
             end)
             if not success then
+                ok=false
                 msg("Failed to initialize component:", err)
             end
         end
@@ -247,10 +249,12 @@ local function initialize_components()
                 overlay.create()
             end)
             if not success then
+                ok=false
                 msg("Failed to initialize overlay:", err)
             end
         end
     end
+    return ok
 end
 
 local function process_player_tick()
@@ -603,15 +607,19 @@ function main()
     end
 
     setup_directories()
-    initialize_components()
+    local Updates=require("src.core.Updates")
+    local handoff=require("src.core.UpdateHandoff")
+    shared.update_session=handoff.resume(Updates.version)
+    local initialized=initialize_components()
     require("src.ui.Dialogs").start()
 
     shared.event_handler:process("onScriptInit")
 
     Extras:loaded(AutoVest.announce_mode)
-    local Updates=require("src.core.Updates")
-    Updates.start()
-    msg("Leone Menu loaded. Use {1E3348}/leone{FFFFFF}.")
+    Updates.start(shared.update_session)
+    if not shared.update_session then msg("Leone Menu loaded. Use {1E3348}/leone{FFFFFF}.") end
+    if initialized then handoff.announce(Updates.version) end
+    shared.update_session=nil
 
     local last_save=os.time()
     while true do
@@ -621,31 +629,50 @@ function main()
             Updates.request_check()
         end
         Updates.tick(ready)
-        if Home.reload_requested and ready and not Updates.busy and not Updates.skins_busy then
+        if (Home.reload_requested or Updates.pending) and ready and not Updates.busy and not Updates.skins_busy then
             Home.reload_requested=false
-            if Updates.restart_required then
-                msg(Updates.status)
-            elseif not save_config() then
+            local updating=Updates.pending~=nil
+            if not save_config() then
                 last_save=os.time()
-                msg('Could not save settings. Reload canceled.')
+                if updating then Updates.cancel('Could not save settings.')
+                else msg('Could not save settings. Reload canceled.') end
             else
-                last_save=os.time()
                 local menu=require('src.ui.MainWindow')
                 menu:hide(false)
                 wait(0)
                 if not Extras:can_update() or menu:is_open() then
                     Home.reload_requested=true
                 else
-                    saved_for_reload=true
-                    local ok,result=pcall(function()
-                        Extras:stop_startup_audio()
-                        imgui.ShutdownRenderer()
-                        return thisScript():reload()
-                    end)
-                    if ok and result~=false then return end
-                    saved_for_reload=false
-                    print('[Leone Menu] Live reload did not complete: '..tostring(result))
-                    msg('Could not reload Leone Menu. Restart GTA to reload it.')
+                    local original
+                    if updating then
+                        local ok,result=pcall(function()
+                            return Updates.install(Points:update_snapshot(),Turfs:update_snapshot(),
+                                require('src.components.Vehicles'):startup_state())
+                        end)
+                        if ok then original=result
+                        else
+                            print('[Leone Menu] Update installation failed: '..tostring(result))
+                            Updates.cancel('Installation failed.')
+                        end
+                    end
+                    if not updating or original then
+                        saved_for_reload=true
+                        local ok,result=pcall(function()
+                            Extras:stop_startup_audio()
+                            imgui.ShutdownRenderer()
+                            return thisScript():reload()
+                        end)
+                        if ok and result~=false then return end
+                        saved_for_reload=false
+                        print('[Leone Menu] Live reload did not complete: '..tostring(result))
+                        if original then
+                            if require('src.core.Config').write(thisScript().path,original) then
+                                Updates.cancel('Reload failed.')
+                            else
+                                msg('Reload failed. Close GTA and restore LeoneMenu.previous.lua.')
+                            end
+                        else msg('Could not reload Leone Menu. Restart GTA to reload it.') end
+                    end
                 end
             end
         end
