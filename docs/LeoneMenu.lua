@@ -1177,6 +1177,148 @@ return D
 
 end
 
+package.preload['src.components.ClubFountains'] = function()
+-- GTA SA 1.0 US. Only change the per-sound volume of a verified fountain.
+-- No hooks, object removal, script commands or edits to shared audio banks.
+local ffi = require('ffi')
+local Rules = require('src.core.Rules')
+local Club = {}
+local locations = {
+    {-821.6867,1125.1521,3103.8391},
+    {-791.1249,1133.6056,3103.1042},
+    {-790.8207,1114.2433,3103.1042},
+    {-812.4325,1156.5051,3105.6021},
+    {-811.9148,1149.3838,3105.0142},
+}
+local RADIUS, SILENCE = 6, -100
+local MANAGER, COUNT = 0xB62CB0, 300
+local FIRE_VTABLE = 0x85AA94
+-- GTA's uppercase name keys. water_hydrant uses the same two sounds.
+local FOUNTAIN, TIMED_FOUNTAIN = 0xE728F508, 0x2B42C688
+
+local function nearest(s)
+    local best, distance = nil, RADIUS * RADIUS
+    for i,p in ipairs(locations) do
+        local d = (s.x-p[1])^2 + (s.y-p[2])^2 + (s.z-p[3])^2
+        if d <= distance then best, distance = i, d end
+    end
+    return best
+end
+
+-- Check both PlayWaterSounds calls, the manager's array offset/count, in-use
+-- check and stride, the volume load in CalculateVolume and the FX vtable.
+function Club.supported()
+    return ffi.os == 'Windows' and ffi.abi('32bit') and readMemory
+        and readMemory(0x4DD30A,4,false) == MANAGER
+        and readMemory(0x4DD374,4,false) == MANAGER
+        and readMemory(0x4F040C,4,false) == 0x012CBB04
+        and readMemory(0x4F0412,4,false) == 0x586F3966
+        and readMemory(0x4F041F,4,false) == 0x4B74C783
+        and readMemory(0x4EFA1D,2,false) == 0x1446
+        and readMemory(FIRE_VTABLE,4,false) == 0x4DCF60
+end
+
+-- Only the 300 fixed CAESound records are accessed directly. Copy the
+-- transient effect and blueprint from this process so a stale pointer fails
+-- the check instead of being dereferenced by LuaJIT.
+function Club.bind(pool)
+    local Sound = ffi.typeof([[
+        struct {
+            int16_t bank, id;
+            uint32_t owner, physical;
+            int32_t event;
+            float client, volume, rolloff, speed, variance, x, y, z;
+            uint8_t reserved[38];
+            uint16_t flags, active;
+            uint8_t tail[26];
+        }
+    ]])
+    assert(ffi.sizeof(Sound)==0x74 and ffi.offsetof(Sound,'volume')==0x14
+        and ffi.offsetof(Sound,'active')==0x58)
+    local sounds = ffi.cast(ffi.typeof('$*',Sound),pool)
+    ffi.cdef[[
+        int __stdcall ReadProcessMemory(void*,const void*,void*,size_t,size_t*);
+    ]]
+    local read = ffi.C.ReadProcessMemory
+    local self = ffi.cast('void*',-1)
+    local fx, key = ffi.new('uint32_t[65]'), ffi.new('uint32_t[1]')
+    local function effect(s, i)
+        -- CAEFireAudioEntity is embedded at FxSystem + 0x7C. Require
+        -- both back-references, including the correct sound of the pair.
+        local base = s.owner - 0x7C
+        if base < 0x10000 or read(self,ffi.cast('void*',base),fx,ffi.sizeof(fx),nil)==0
+            or fx[0x7C/4] ~= FIRE_VTABLE or fx[0x100/4] ~= base
+            or fx[(s.event==3 and 0xF8 or 0xFC)/4] ~= pool+i*0x74
+            or fx[2] < 0x10000 then return end
+        if read(self,ffi.cast('void*',fx[2]+8),key,4,nil)==0 then return end
+        return key[0], ffi.cast('uint8_t*',fx)[0x50] == 1
+    end
+
+    local muted, reported = {}, {}
+    local function update(i, inside)
+        local s, saved = sounds[i], muted[i]
+        if s.active~=1 or not ((s.bank==2 and s.id==3 and s.event==3)
+            or (s.bank==0 and s.id==0 and s.event==4)) then
+            muted[i]=nil
+            return
+        end
+        local location = inside and nearest(s)
+        if saved and (s.owner~=saved.owner or s.event~=saved.event or s.volume~=SILENCE) then
+            muted[i], saved = nil, nil -- GTA can reuse a slot between frames.
+        end
+        if saved and location then return end
+        if not saved and (not location or not (s.volume>SILENCE and s.volume<100)) then return end
+        local name, stopped = effect(s,i)
+        if saved then
+            if name==saved.name and not stopped then s.volume=saved.volume end
+            muted[i]=nil
+        elseif name==FOUNTAIN or name==TIMED_FOUNTAIN then
+            muted[i]={owner=s.owner,event=s.event,name=name,volume=s.volume}
+            s.volume=SILENCE
+            if not reported[location] then
+                reported[location]=true
+                print(('[Leone Menu] Maximus Club fountain %d muted at %.2f, %.2f, %.2f'):format(location,s.x,s.y,s.z))
+            end
+        end
+    end
+    return function(inside)
+        if inside then
+            for i=0,COUNT-1 do update(i,true) end
+        else
+            for i in pairs(muted) do update(i,false) end
+        end
+    end
+end
+
+function Club.register(events, enabled)
+    local scan, inside
+    local function leave()
+        if inside then scan(false); inside=false end
+    end
+    events:register('PED_TICK',function(x,y,z)
+        return inside or (enabled[0] and z and Rules.in_maximus_club(x,y,z))
+    end,function(x,y,z)
+        if not enabled[0] or not z or not Rules.in_maximus_club(x,y,z)
+            or sampGetGamestate()~=3 or not sampIsLocalPlayerSpawned() then return leave() end
+        if scan==nil then
+            local ok, handler = pcall(function()
+                if Club.supported() then return Club.bind(MANAGER+4) end
+            end)
+            scan=ok and handler or false
+            if not scan then print('[Leone Menu] Maximus Club fountain mute unavailable on this GTA audio layout.') end
+        end
+        if scan then inside=true; scan(true) end
+    end)
+    events:register('SERVER_CONNECTED',function() return inside end,leave)
+    addEventHandler('onScriptTerminate',function(scr)
+        if scr==thisScript() then leave() end
+    end)
+end
+
+return Club
+
+end
+
 package.preload['src.components.Equipment'] = function()
 -- Blackmarket loadouts use Sputnik's event/hotkey systems and server dialog responses.
 local imgui=require('upmimgui')
@@ -1189,7 +1331,7 @@ local D=require('src.ui.Dialogs')
 local MainWindow=require('src.ui.MainWindow')
 local E={}
 local MIN_PURCHASE_GAP=250
-local cfg={enabled=imgui.new.bool(true),keys={},mode=imgui.new.int(1),delay=imgui.new.int(MIN_PURCHASE_GAP),delay_revision=0}
+local cfg={enabled=imgui.new.bool(true),mute_fountains=imgui.new.bool(true),keys={},mode=imgui.new.int(1),delay=imgui.new.int(MIN_PURCHASE_GAP),delay_revision=0}
 local file='config/Leone Menu/blackmarket.json'
 local names={'Deagle + HP & Vest','Deagle + Sniper + HP & Vest','Deagle + Spas12 + HP & Vest','Deagle + Sniper + Spas12 + HP & Vest'}
 local loadouts={{24},{24,34},{24,27},{24,27,34}}
@@ -1347,6 +1489,7 @@ function E:register()
     end,function()stop('Blackmarket purchase cancelled.')end)
     shared.event_handler:register('PED_TICK',function()return pending and os.clock()>pending.deadline end,
         function()stop(pending.phase=='await_confirmation' and 'Blackmarket purchase was not confirmed; purchase stopped.' or 'Blackmarket timed out; purchase stopped.')end)
+    require('src.components.ClubFountains').register(shared.event_handler,cfg.mute_fountains)
     MainWindow:add_page('blackmarket',{title='Blackmarket',icon=fa('GUN'),render_function=function() E:render_ui_settings() end})
 end
 function E:save_config() return Config.save(file,cfg) end
@@ -1364,6 +1507,9 @@ function E:render_ui_settings()
         imgui.Separator();imgui.Text('Current Mode');imgui.SameLine(width-160);imgui.SetNextItemWidth(160);imgui.InputInt('##bm_mode',cfg.mode);cfg.mode[0]=math.max(1,math.min(4,cfg.mode[0]))
         imgui.Separator()
         imgui.Text('Purchase gap (ms)');imgui.SameLine(width-160);imgui.SetNextItemWidth(160);imgui.InputInt('##bm_delay',cfg.delay);cfg.delay[0]=math.max(MIN_PURCHASE_GAP,math.min(5000,cfg.delay[0]))
+        imgui.Separator()
+        H.toggle('Mute fountains in Maximus Club','bm_fountains',cfg.mute_fountains,width,
+            'Silences the five fountain locations while you are inside Maximus Club. Other game sounds stay on.')
     end)
 end
 return E
@@ -1450,6 +1596,11 @@ function E:stop_startup_audio()
     if stream then releaseAudioStream(stream) end
 end
 function E:loaded(on_ready)
+    if shared.update_session then
+        state.loaded_until=os.clock()
+        Frequency:loaded()
+        return
+    end
     lua_thread.create(function()
         while not startup_ready() do wait(100) end
         wait(1000)
@@ -2028,10 +2179,8 @@ function Home:register()
             if imgui.AnimButton('Garry - forum profile') then H.open('https://forums.hzgaming.net/member.php/25596-Garry') end
             if imgui.AnimButton('Discord: garries - click to copy') then setClipboardText('garries');msg('Discord username copied: {1E3348}garries{FFFFFF}.') end
         end)
-        if not U.restart_required then
-            if imgui.AnimButton(fa('ROTATE')..' Reload Leone Menu') then Home.reload_requested=true end
-            imgui.SameLine()
-        end
+        if imgui.AnimButton(fa('ROTATE')..' Reload Leone Menu') then Home.reload_requested=true end
+        imgui.SameLine()
         if imgui.AnimButton('Check for updates') then Home.update_check_requested=true end
         imgui.TextWrapped(U.status)
         imgui.TextWrapped(U.skins_status)
@@ -3876,6 +4025,10 @@ function Points:get_point_data(name)
     return _points[name]
 end
 
+function Points:update_snapshot()
+    return require('src.core.UpdateHandoff').snapshot(_points,_active_point_war)
+end
+
 function Points:register()
     carboneum.load(CONFIG_PATH, _config)
     -- Automatic captures require a fresh opt-in after each script load.
@@ -3887,7 +4040,10 @@ function Points:register()
     _search_point_3d_text()
 
     _active_point_war.refresh_timer:pause()
-    samp_send_hidden_command("points")
+    local state=shared.update_session
+    if not (state and require('src.core.UpdateHandoff').restore(state.points,_points,true,_start_point_war)) then
+        samp_send_hidden_command("points")
+    end
 
 
 end
@@ -4573,6 +4729,10 @@ function Turfs:get_all_turfs()
     return _turfs
 end
 
+function Turfs:update_snapshot()
+    return require('src.core.UpdateHandoff').snapshot(_turfs,_active_turf_war)
+end
+
 function Turfs:register()
     carboneum.load(CONFIG_PATH, _config)
     _config.overlay.display_inside_interiors=nil
@@ -4583,7 +4743,10 @@ function Turfs:register()
     _register_commands()
 
     _active_turf_war.refresh_timer:pause()
-    samp_send_hidden_command("turfs")
+    local state=shared.update_session
+    if not (state and require('src.core.UpdateHandoff').restore(state.turfs,_turfs,false,_start_turf_war)) then
+        samp_send_hidden_command("turfs")
+    end
 
 
 end
@@ -4823,7 +4986,15 @@ local function begin(kind,args)
     pending={kind=kind,slot=slot,stage='initial',polls=0,deadline=deadline}
     if not reuse then query() end
 end
+function V:startup_state()
+    return {requested=startup_requested==true,spawned_at=spawned_at}
+end
 function V:register()
+    local state=shared.update_session and shared.update_session.vehicle
+    if type(state)=='table' then
+        startup_requested=state.requested==true
+        if type(state.spawned_at)=='number' then spawned_at=state.spawned_at end
+    end
     local saved=Config.read(cache_file)
     if saved then
         local decoded=require('dkjson').decode(saved)
@@ -5945,17 +6116,37 @@ local open_browser=require('src.utils.Browser')
 local Package={}
 
 local release_url='https://github.com/Garries420/LeoneMenu/releases/latest'
-local title='Leone Menu - Required update'
-local body=table.concat({
-    '{FF3333}CLOSE GTA BEFORE INSTALLING',
-    '',
-    '{FFFFFF}This version needs updated Leone Menu files.',
-    '{FFFF55}Download the latest RAR from GitHub.',
-    '{FFFFFF}Close GTA completely. Extract the moonloader folder into',
-    'your GTA folder and choose Replace when asked.',
-    '',
-    'Press OK to open the release page in your browser.'
-},'\n')
+local function show_link()
+    sampAddChatMessage('{1E3348}[Leone Menu] {FFFFFF}Full package required. '..release_url,-1)
+end
+local function open_release()
+    local ok,opened=pcall(open_browser,release_url)
+    if not ok or not opened then show_link() end
+end
+
+function Package.prompt(version,recovery,acknowledge)
+    local reason=recovery and 'Required files are missing or have changed.'
+        or 'This update adds files that the Lua updater cannot install.'
+    local body=table.concat({
+        '{FF4444}CLOSE GTA BEFORE INSTALLING',
+        '',
+        '{FFFFFF}'..reason,
+        '',
+        '{90B9FF}1. {FFFFFF}Download the latest {FFE29A}Leone Menu RAR{FFFFFF} from GitHub.',
+        '{90B9FF}2. {FFFFFF}Close GTA San Andreas completely.',
+        '{90B9FF}3. {FFFFFF}Extract the {FFE29A}moonloader{FFFFFF} folder into your GTA folder.',
+        '    Merge the folders and choose {FFE29A}Replace{FFFFFF} when asked.',
+        '',
+        recovery and '{BDC9DB}Type /leone to reopen the download page.'
+            or '{BDC9DB}You can keep playing on your current version until then.'
+    },'\n')
+    local dialogs=require('src.ui.Dialogs')
+    dialogs.cancel('package_update')
+    dialogs.show('Leone Menu '..version..' - Full package required',body,0,'GitHub',function()
+        if acknowledge then acknowledge() end
+        open_release()
+    end,false,nil,'package_update')
+end
 
 function Package.check(files)
     for path,digest in pairs(files) do
@@ -5978,23 +6169,15 @@ function Package.recover(version,fingerprint,path)
             local absolute=Files.path(folder)
             if not doesDirectoryExist(absolute) then createDirectory(absolute) end
         end
-        local function show_link()
-            sampAddChatMessage('{1E3348}[Leone Menu] {FFFFFF}Full package required. Close GTA before installing. '..release_url,-1)
-        end
-        local function open_release()
-            local ok,opened=pcall(open_browser,release_url)
-            if not ok or not opened then show_link() end
-        end
         sampRegisterChatCommand('leone',open_release)
         local acknowledgement=directory..'/package-warning-'..fingerprint..'.txt'
         if Files.read(acknowledgement)~='acknowledged\n' then
             while not sampIsLocalPlayerSpawned() or not doesCharExist(PLAYER_PED) or isCharInAnyCar(PLAYER_PED) do wait(250) end
             local Dialogs=require('src.ui.Dialogs')
             Dialogs.start(true)
-            Dialogs.show(title,body,0,'OK',function()
+            Package.prompt(version,true,function()
                 Files.write(acknowledgement,'acknowledged\n')
-                open_release()
-            end,true)
+            end)
         else
             show_link()
         end
@@ -6078,6 +6261,11 @@ function R.frequency(text)
 end
 function R.in_box(x,y,b)
     return x>=b.min_x and x<=b.max_x and y>=b.min_y and y<=b.max_y
+end
+-- The main Black Market interior. Other markets have different coordinates.
+function R.in_maximus_club(x,y,z)
+    return z>=3091.9492 and z<=3118.9231 and x>=-838.8387 and x<=-788.4310
+        and y>=1084.3008 and y<=1159.1694
 end
 function R.matches(query,players)
     local exact,partial={},{}
@@ -6498,18 +6686,95 @@ return Timer
 
 end
 
+package.preload['src.core.UpdateHandoff'] = function()
+-- A script reload creates a fresh Lua state. Carry only the current session's
+-- overlay data, and acknowledge the new version only after initialization.
+local Config=require('src.core.Config')
+local Package=require('src.core.Package')
+local Rules=require('src.core.Rules')
+local json=require('dkjson')
+local ffi=require('ffi')
+local H={}
+local record='config/Leone Menu/menu-update.json'
+local backup='config/Leone Menu/LeoneMenu.previous.lua'
+pcall(ffi.cdef,'unsigned long __stdcall GetCurrentProcessId(void);')
+local function pid() return tonumber(ffi.C.GetCurrentProcessId()) end
+local function read_record()
+    local state=json.decode(Config.read(record) or '')
+    return type(state)=='table' and state or {}
+end
+
+function H.prepare(from,to,points,turfs,vehicle)
+    return Config.save(record,{from=from,to=to,process=pid(),at=os.time(),points=points,turfs=turfs,vehicle=vehicle})
+end
+
+function H.resume(version)
+    local s=read_record()
+    if s.to==version and s.process==pid() and type(s.at)=='number'
+        and math.abs(os.time()-s.at)<=60 and type(s.from)=='string' and Rules.newer(version,s.from)
+        and sampIsLocalPlayerSpawned() and sampGetGamestate()==3 then
+        return s
+    end
+end
+
+function H.announce(version)
+    local s=read_record()
+    if s.announced==version then return end
+    -- Updaters through 1.2.1 wrote a rollback file but no handoff record.
+    local previous=s.to==version and s.from or s.announced
+    if not previous then
+        local old=Config.read(backup)
+        previous=old and old:match('script_version%("([%d%.]+)"%)')
+    end
+    Config.save(record,{announced=version})
+    if type(previous)=='string' and previous:match('^%d+%.%d+%.%d+$') and Rules.newer(version,previous) then
+        msg('Updated from {FFFFFF}'..previous..' {6DFB6D}to '..version..'{FFFFFF}.')
+        if Package.note then sampAddChatMessage('    {BCD3ED}'..Package.note,-1) end
+    end
+end
+
+function H.snapshot(rows,war)
+    local state={rows={}}
+    for name,row in pairs(rows) do
+        state.rows[name]={owner=row.owner,hours=row.hours}
+    end
+    if not war.refresh_timer:is_paused() then
+        state.active={name=war.name,captured_by=war.captured_by,time_left=war.time_left}
+    end
+    return state
+end
+
+function H.restore(state,rows,points,start)
+    if type(state)~='table' or type(state.rows)~='table' then return false end
+    for name,row in pairs(state.rows) do
+        if type(name)=='string' and type(row)=='table' and type(row.owner)=='string' and type(row.hours)=='number' then
+            if points then rows[name]={name=name} end
+            if rows[name] then rows[name].owner=row.owner;rows[name].hours=row.hours end
+        end
+    end
+    local active=state.active
+    if type(active)=='table' and rows[active.name] and type(active.captured_by)=='string'
+        and type(active.time_left)=='number' then
+        start(active.name,active.captured_by,active.time_left)
+    end
+    return true
+end
+return H
+
+end
+
 package.preload['src.core.Updates'] = function()
 local Config=require('src.core.Config')
 local R=require('src.core.Rules')
 local default_roster=require('src.core.AllianceRoster')
 local Http=require('src.utils.AsyncHttpRequest')
 local json=require('dkjson')
-local U={version='1.2.1',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
+local U={version='1.2.2',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
 local base='https://garries420.github.io/LeoneMenu/'
 local skin_base='https://leone.lol/'
 local menu_url=base..'LeoneMenu.lua'
 local cache='config/Leone Menu/alliance-skins.html'
-local staged,completed,http_request
+local completed,http_request
 local startup_checked,manual_queued,manual_skins=false,false,false
 local next_skins_at=0
 local initial={68,94,62,221,214,229,234,235,261,272,43,91,76,132,137,209,212,230,236,107,195,270,269,271,106}
@@ -6560,70 +6825,97 @@ function U.check_skins(manual)
         check_feed(base,function() finish('Using the last available alliance skin list') end)
     end)
 end
-local function download(manifest)
-    U.status='Downloading version '..manifest.version
+local Package=require('src.core.Package')
+local backup='config/Leone Menu/LeoneMenu.previous.lua'
+local function failed(reason)
+    U.busy=false
+    U.pending=nil
+    U.status=reason..' Current version kept.'
+    msg(U.status)
+end
+
+-- Inspect the verified build's generated footer as data. Never execute a
+-- candidate to find out what libraries it requires.
+local function requirements(text,m)
+    local count=text:match('\npackage_check%.count=(%d+)\n')
+    local list,v,hash=text:match('\nlocal ready, mismatch = package_check%.check%({\n(.-)}%)\nif not ready then\n    package_check%.recover%("([^"]+)", "(%x+)", mismatch%)')
+    if not list or v~=m.version or hash~=m.package or tonumber(count)~=m.files
+        or not text:find('script_version("'..v..'")',1,true) then return end
+    local files,n={},0
+    for line in list:gmatch('[^\n]+') do
+        local name,digest=line:match('^    %["([^"]+)"%] = "(%x+)",$')
+        if not name or files[name] or #digest~=64 or name:find('..',1,true) or name:find('[:\\]')
+            or not (name:match('^lib/') or name:match('^resource/')) then return end
+        files[name]=digest;n=n+1
+    end
+    if n==m.files then return files end
+end
+
+local function download(m)
+    U.status='Downloading version '..m.version
     request(menu_url,30,function(res)
         U.busy=false
-        if res.status_code~=200 or #res.text<1000 or U.sha256(res.text)~=manifest.sha256:lower() then U.status='Update verification failed; current menu kept';return end
-        local compiled=loadstring(res.text,'@LeoneMenu-update')
-        if not compiled or not res.text:find('LEONE_MENU_BUNDLE',1,true) then U.status='Invalid update; current menu kept';return end
-        staged={version=manifest.version,text=res.text}
-    end,function() U.status='Update download failed; current menu kept';U.busy=false end)
+        if res.status_code~=200 or U.sha256(res.text)~=m.sha256:lower() then return failed('Update verification failed.') end
+        if not res.text:match('^%-%- LEONE_MENU_BUNDLE\n') or not loadstring(res.text,'@LeoneMenu-update') then
+            return failed('Invalid update.')
+        end
+        local files=requirements(res.text,m)
+        if not files then return failed('Update package information is inconsistent.') end
+        local ok,path=Package.check(files)
+        if not ok then
+            print('[Leone Menu] Update needs a different file: '..path)
+            failed('A required file differs. Install the latest RAR from GitHub.')
+            sampAddChatMessage('https://github.com/Garries420/LeoneMenu/releases/latest',-1)
+            return
+        end
+        U.pending={version=m.version,text=res.text}
+        U.status='Verified '..m.version..'. Preparing to reload Leone Menu.'
+    end,function() failed('Update download failed.') end)
 end
 
-local function replace_script(text)
+function U.cancel(reason)
+    failed(reason)
+end
+
+-- Called once from main(), after saving settings and yielding out of the UI.
+function U.install(points,turfs,vehicle)
+    local update=U.pending
     local target=thisScript().path
     local old=Config.read(target)
-    if not old then return false,'Could not read current script' end
-    if not Config.write('config/Leone Menu/LeoneMenu.previous.lua',old) then return false,'Could not save rollback copy' end
-    if not Config.write(target,text) then return false,'Could not replace script; current menu kept' end
-    return true
-end
-
-local function install_staged()
-    local update=staged
-    staged=nil
-    local ok,replaced,why=pcall(replace_script,update.text)
-    if not ok then print('[Leone Menu] Update file replacement failed: '..tostring(replaced)) end
-    if not ok or not replaced then
-        U.status=why or 'Could not install the update; current menu kept'
-        return
+    if not old or not Config.write(backup,old) then return failed('Could not back up Leone Menu.') end
+    if not require('src.core.UpdateHandoff').prepare(U.version,update.version,points,turfs,vehicle) then
+        return failed('Could not save update state.')
     end
-    U.restart_required=true
-    U.status='Leone Menu '..update.version..' installed. Restart GTA to apply the update.'
-    print('[Leone Menu] '..U.status)
-    msg(U.status)
-    require('src.ui.MainWindow'):hide()
-    require('src.ui.Dialogs').show('Leone Menu - Restart required',table.concat({
-        '{FFFFFF}Leone Menu {00FF00}'..update.version..'{FFFFFF} has finished installing.',
-        '',
-        '{FF0000}YOU MUST FULLY CLOSE AND REOPEN GTA.',
-        '{FFFFFF}Close GTA San Andreas, then launch SA-MP and reconnect.',
-        '',
-        '{FF0000}Reloading Lua scripts (CTRL + R) is NOT enough.',
-        '{FFFFFF}Disconnecting and reconnecting without closing GTA is NOT enough.',
-        '',
-        'The update will take effect after GTA has restarted.',
-        'Press OK to acknowledge.',
-    },'\n'),0,'OK',nil,true,nil,'update_restart_required')
+    if not Config.write(target,update.text) then return failed('Could not replace Leone Menu.') end
+    U.pending=nil
+    return old
 end
 
 function U.check_menu(manual)
-    if U.busy or U.skins_busy or staged or U.restart_required then return end
+    if U.busy or U.skins_busy or U.pending then return end
     U.busy=true;U.status='Checking for updates...'
     request(base..'leone-update-v2.json',20,function(res)
         local m=res.status_code==200 and json.decode(res.text)
         if res.status_code==404 then
             U.status='Menu updates are waiting for the GitHub feed';U.busy=false
-        elseif type(m)~='table' or type(m.version)~='string' or type(m.sha256)~='string'
-            or not m.sha256:match('^%x+$') or #m.sha256~=64 or m.url~=menu_url then
+        elseif type(m)~='table' or type(m.version)~='string' or not m.version:match('^%d+%.%d+%.%d+$')
+            or type(m.sha256)~='string' or not m.sha256:match('^%x+$') or #m.sha256~=64 or m.url~=menu_url then
             U.status='Could not verify the update feed; keeping '..U.version;U.busy=false
         elseif not R.newer(m.version,U.version) then U.status='Leone Menu is up to date ('..U.version..')';U.busy=false
+        elseif type(m.files)~='number' or m.files<1 or m.files%1~=0 or type(Package.count)~='number'
+            or type(m.package)~='string' or #m.package~=64 or not m.package:match('^%x+$') then
+            return failed('Missing package information.')
+        elseif m.files>Package.count then
+            U.busy=false
+            U.status='Leone Menu '..m.version..' needs additional files from GitHub.'
+            require('src.ui.MainWindow'):hide()
+            Package.prompt(m.version,false)
         else download(m) end
         if manual then msg(U.status) end
     end,function() U.status='Could not check updates; menu works offline';U.busy=false end)
 end
-function U.start()
+function U.start(resumed)
+    if resumed then startup_checked=true end
     local bundled=Config.read('resource/Leone Menu/alliance-skins.html')
     local fallback=bundled and R.alliance(bundled)
     if fallback and fallback.version>=U.alliance.version then U.alliance=fallback end
@@ -6647,7 +6939,7 @@ function U.tick(ready)
         handle()
     end
     if U.busy or U.skins_busy then return end
-    if staged then install_staged() end
+    if U.pending then return end
     local now=os.clock()
     if not startup_checked or manual_queued then
         if not startup_checked then print('[Leone Menu] Startup notice finished. Checking for updates.') end
@@ -6679,8 +6971,7 @@ local small_markets={
 }
 
 function V.in_market(x,y,z)
-    if z>=3091.9492 and z<=3118.9231 and x>=-838.8387 and x<=-788.4310
-        and y>=1084.3008 and y<=1159.1694 then return true end
+    if R.in_maximus_club(x,y,z) then return true end
     for _,p in ipairs(small_markets) do
         if math.abs(z-p[3])<=12 and (x-p[1])^2+(y-p[2])^2<=36^2 then return true end
     end
@@ -6740,7 +7031,7 @@ package.preload['src.main'] = function()
 __luapack_timestamp = __luapack_timestamp
 
 script_name("Leone Menu")
-script_version("1.2.1")
+script_version("1.2.2")
 script_authors("Kev", "Futurestunt", "Garry")
 
 local bit = require("bit")
@@ -6966,6 +7257,7 @@ local components = {
 }
 
 local function initialize_components()
+    local ok=true
     for _, pair in ipairs(components) do
         local component = pair.component
         local overlay = pair.overlay
@@ -6975,6 +7267,7 @@ local function initialize_components()
                 component:register()
             end)
             if not success then
+                ok=false
                 msg("Failed to initialize component:", err)
             end
         end
@@ -6984,10 +7277,12 @@ local function initialize_components()
                 overlay.create()
             end)
             if not success then
+                ok=false
                 msg("Failed to initialize overlay:", err)
             end
         end
     end
+    return ok
 end
 
 local function process_player_tick()
@@ -7340,15 +7635,19 @@ function main()
     end
 
     setup_directories()
-    initialize_components()
+    local Updates=require("src.core.Updates")
+    local handoff=require("src.core.UpdateHandoff")
+    shared.update_session=handoff.resume(Updates.version)
+    local initialized=initialize_components()
     require("src.ui.Dialogs").start()
 
     shared.event_handler:process("onScriptInit")
 
     Extras:loaded(AutoVest.announce_mode)
-    local Updates=require("src.core.Updates")
-    Updates.start()
-    msg("Leone Menu loaded. Use {1E3348}/leone{FFFFFF}.")
+    Updates.start(shared.update_session)
+    if not shared.update_session then msg("Leone Menu loaded. Use {1E3348}/leone{FFFFFF}.") end
+    if initialized then handoff.announce(Updates.version) end
+    shared.update_session=nil
 
     local last_save=os.time()
     while true do
@@ -7358,31 +7657,50 @@ function main()
             Updates.request_check()
         end
         Updates.tick(ready)
-        if Home.reload_requested and ready and not Updates.busy and not Updates.skins_busy then
+        if (Home.reload_requested or Updates.pending) and ready and not Updates.busy and not Updates.skins_busy then
             Home.reload_requested=false
-            if Updates.restart_required then
-                msg(Updates.status)
-            elseif not save_config() then
+            local updating=Updates.pending~=nil
+            if not save_config() then
                 last_save=os.time()
-                msg('Could not save settings. Reload canceled.')
+                if updating then Updates.cancel('Could not save settings.')
+                else msg('Could not save settings. Reload canceled.') end
             else
-                last_save=os.time()
                 local menu=require('src.ui.MainWindow')
                 menu:hide(false)
                 wait(0)
                 if not Extras:can_update() or menu:is_open() then
                     Home.reload_requested=true
                 else
-                    saved_for_reload=true
-                    local ok,result=pcall(function()
-                        Extras:stop_startup_audio()
-                        imgui.ShutdownRenderer()
-                        return thisScript():reload()
-                    end)
-                    if ok and result~=false then return end
-                    saved_for_reload=false
-                    print('[Leone Menu] Live reload did not complete: '..tostring(result))
-                    msg('Could not reload Leone Menu. Restart GTA to reload it.')
+                    local original
+                    if updating then
+                        local ok,result=pcall(function()
+                            return Updates.install(Points:update_snapshot(),Turfs:update_snapshot(),
+                                require('src.components.Vehicles'):startup_state())
+                        end)
+                        if ok then original=result
+                        else
+                            print('[Leone Menu] Update installation failed: '..tostring(result))
+                            Updates.cancel('Installation failed.')
+                        end
+                    end
+                    if not updating or original then
+                        saved_for_reload=true
+                        local ok,result=pcall(function()
+                            Extras:stop_startup_audio()
+                            imgui.ShutdownRenderer()
+                            return thisScript():reload()
+                        end)
+                        if ok and result~=false then return end
+                        saved_for_reload=false
+                        print('[Leone Menu] Live reload did not complete: '..tostring(result))
+                        if original then
+                            if require('src.core.Config').write(thisScript().path,original) then
+                                Updates.cancel('Reload failed.')
+                            else
+                                msg('Reload failed. Close GTA and restore LeoneMenu.previous.lua.')
+                            end
+                        else msg('Could not reload Leone Menu. Restart GTA to reload it.') end
+                    end
                 end
             end
         end
@@ -8627,7 +8945,7 @@ local sections={
     {'backup','Portable Radio','Show frequency in chat messages','Checks /fmotd for alliance frequency and changes freq'},
     {'backup','Position & Appearance##backup','Backup overlay position','Draw a background','Draw a border'},
     {'backup','Style Properties##backup','Font size','Padding','Border Thickness','Rounding'},
-    {'blackmarket','Blackmarket','Select mode - /bms','Purchase keybind','Current Mode','Purchase gap (ms)',
+    {'blackmarket','Blackmarket','Select mode - /bms','Purchase keybind','Current Mode','Purchase gap (ms)','Mute fountains in Maximus Club',
         'Deagle + Health & Vest','Deagle + Sniper + Health & Vest',
         'Deagle + Spas12 + Health & Vest','Deagle + Sniper + Spas12 + Health & Vest'},
     {'find','Autofind','Find Player - /af','Cohort Player - /afco','Adjust Cooldown - /afcd','Suggested Cooldown'},
@@ -10578,6 +10896,8 @@ return ZoneManager
 end
 
 local package_check = require('src.core.Package')
+package_check.count=310
+package_check.note="Blackmarket > Mute fountains in Maximus Club (ON by default)."
 local ready, mismatch = package_check.check({
     ["lib/dkjson.lua"] = "1f56a6971ffce3021ece3afdc06163f10bee91264d0d29cc88bbbeb43cffd2d2",
     ["lib/effil.lua"] = "5685236a73337237372226bef9740a6f7cb981998912724a0e4bd326da7e96dd",
@@ -10891,7 +11211,7 @@ local ready, mismatch = package_check.check({
     ["resource/Leone Menu/tshirt.png"] = "27393db39381a38dc1bae7d9bbeaf6d10ea1d93480162f9d3f52cb05fade7021",
 })
 if not ready then
-    package_check.recover("1.2.1", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
+    package_check.recover("1.2.2", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
     return
 end
 return require('src.main')
