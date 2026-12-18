@@ -4,6 +4,7 @@ local carboneum = require("src.core.Config")
 local fa = require("fAwesome7")
 local imgui = require("upmimgui")
 local Timer = require("src.core.Timer")
+local Rules = require("src.core.Rules")
 
 local Colors = require("src.core.Colors")
 local MainWindow = require("src.ui.MainWindow")
@@ -146,6 +147,7 @@ local function _register_event_handlers()
                 if _turfs[fetched_turf.name] then
                     _turfs[fetched_turf.name].owner = fetched_turf.owner
                     _turfs[fetched_turf.name].hours = fetched_turf.hours
+                    _turfs[fetched_turf.name].known = true
                 end
 
                 if fetched_turf.hours == 0 and _active_turf_war.refresh_timer:is_paused() then
@@ -269,6 +271,7 @@ local function _register_event_handlers()
         function(turf, captured_by)
             _turfs[turf].owner = captured_by
             _turfs[turf].hours = 73
+            _turfs[turf].known = true
 
             _end_turf_war()
         end
@@ -382,15 +385,7 @@ function Turfs:get_current_turf(x, y)
 end
 
 function Turfs:get_next_turf()
-    local next_turf_name = nil
-    local lowest_hours = 73
-    for name, turf in pairs(_turfs) do
-        if turf.hours > 0 and turf.hours < lowest_hours then
-            lowest_hours = turf.hours
-            next_turf_name = name
-        end
-    end
-    return next_turf_name
+    return Rules.next_capture(_turfs, _active_turf_war.name, 73)
 end
 
 function Turfs:get_turf_data(name)
@@ -411,6 +406,20 @@ function Turfs:register()
     -- Automatic captures require a fresh opt-in after each script load.
     _config.auto_capture[0] = false
 
+    shared.event_handler:register("SERVER_CONNECTED", function() return true end, function()
+        _end_turf_war()
+        for _, row in pairs(_turfs) do
+            row.owner, row.hours, row.known = "{2641FE}Neutral", 0, nil
+        end
+    end)
+    -- Availability is visible even when automatic capture is disabled.
+    shared.event_handler:register("SERVER_MESSAGE", function(color, text)
+        if color ~= Colors.YELLOW then return false end
+        local name = Rules.strip(text):match("^(.-) has become available for capture%.$")
+        if name and _turfs[name] then return { name } end
+    end, function(name)
+        _turfs[name].known, _turfs[name].hours = true, 0
+    end)
     _register_event_handlers()
     _register_commands()
 

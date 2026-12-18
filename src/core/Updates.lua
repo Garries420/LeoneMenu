@@ -3,7 +3,7 @@ local R=require('src.core.Rules')
 local default_roster=require('src.core.AllianceRoster')
 local Http=require('src.utils.AsyncHttpRequest')
 local json=require('dkjson')
-local U={version='1.2.2',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
+local U={version='1.2.3',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
 local base='https://garries420.github.io/LeoneMenu/'
 local skin_base='https://leone.lol/'
 local menu_url=base..'LeoneMenu.lua'

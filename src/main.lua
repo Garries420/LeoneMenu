@@ -3,7 +3,7 @@
 __luapack_timestamp = __luapack_timestamp
 
 script_name("Leone Menu")
-script_version("1.2.2")
+script_version("1.2.3")
 script_authors("Kev", "Futurestunt", "Garry")
 
 local bit = require("bit")
@@ -17,6 +17,7 @@ require('src.ui.RendererRecovery')(imgui)
 require("src.ui.Widgets")
 local shared = require("src.shared")
 local ChatDedup = require("src.components.ChatDedup")
+local CaptureRequests = require("src.core.CaptureRequests")
 
 local SCRIPT_TAG = '{1E3348}[Leone Menu] {FFFFFF}'
 local SCRIPT_COLOR = 0xFF1E3348
@@ -157,7 +158,7 @@ function get_registered_commands()
     return registered_commands
 end
 
-function samp_send_hidden_command(command, args)
+local function send_hidden_now(command, args)
     local cmd_key = "/" .. command
     args = args or ""
 
@@ -165,6 +166,12 @@ function samp_send_hidden_command(command, args)
 
     _commands_state.is_script_sending_command[cmd_key] = true
     sampSendChat(full_cmd)
+end
+
+function samp_send_hidden_command(command, args)
+    if (not args or args == "") and CaptureRequests.enqueue(command) then return end
+    CaptureRequests.other_send()
+    send_hidden_now(command, args)
 end
 
 function is_command_self_sent(command)
@@ -278,11 +285,13 @@ local function process_player_tick()
 end
 
 function sampev.onServerMessage(color, text)
+    if CaptureRequests.message(text)==false then return false end
     local result=shared.event_handler:process("SERVER_MESSAGE",color,text)
     return ChatDedup.server(color,text,result)
 end
 
 function sampev.onInitGame()
+    CaptureRequests.connect()
     shared.event_handler:process('SERVER_CONNECTED')
 end
 
@@ -315,6 +324,7 @@ function sampev.onSendDialogResponse(id, button, list, input)
 end
 
 function sampev.onShowDialog(id, style, title, button1, button2, text)
+    CaptureRequests.dialog(title)
     return shared.event_handler:process("SHOW_DIALOG", id, style, title, button1, button2, text)
 end
 
@@ -383,6 +393,10 @@ function sampev.onSendEnterVehicle(vehicleid, passenger)
     return shared.event_handler:process("SEND_ENTER_VEHICLE", vehicleid, passenger)
 end
 
+function sampev.onSendChat()
+    CaptureRequests.other_send()
+end
+
 function sampev.onSendCommand(cmd)
     local cmd_name = cmd:match("^(%/%S*)")
     local is_script_sent = _commands_state.is_script_sending_command[cmd_name] == true
@@ -414,7 +428,9 @@ function sampev.onSendCommand(cmd)
         return false
     end
 
-    return shared.event_handler:process("SEND_COMMAND", cmd)
+    local result=shared.event_handler:process("SEND_COMMAND", cmd)
+    if result~=false and not is_script_sent then CaptureRequests.other_send(cmd_name:sub(2):lower()) end
+    return result
 end
 
 function imgui.DarkTheme()
@@ -679,6 +695,7 @@ function main()
         if os.time()-last_save>=30 then save_config();last_save=os.time() end
         shared.hotkey_manager:update()
         process_player_tick()
+        if not _is_loading_interior then CaptureRequests.tick(send_hidden_now) end
         wait(0)
     end
 end

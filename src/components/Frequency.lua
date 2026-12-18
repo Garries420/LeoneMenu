@@ -1,4 +1,4 @@
--- One /stats read on the first manual enable, then use MOTDs and current-session radio confirmations.
+-- One /stats read on the first manual enable, then compare MOTDs with the last confirmed radio frequency.
 local R=require('src.core.Rules')
 local shared=require('src.shared')
 local F={}
@@ -7,9 +7,9 @@ local s
 local LOGIN_SCANS={{delay=3000,rows=15},{delay=6000,rows=20}}
 local function reset_session()
     local first_read_pending=s and s.first_read_pending
-    -- The saved frequency describes the previous session. Login may restore
-    -- a different frequency, so wait for this session's server messages.
+    -- Only a radio confirmation or /stats writes this cache, never a request.
     s={enabled=cfg.auto_freq[0],first_read_pending=first_read_pending,
+       current=cfg.frequency_known and tonumber(cfg.last_frequency) or nil,
        next_motd=os.clock()+300,motd_until=0,stats_until=0,stats_capture_until=0}
 end
 local function ready()

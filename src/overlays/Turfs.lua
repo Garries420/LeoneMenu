@@ -27,7 +27,7 @@ local function create()
         elseif cfg.display_next_information[0] then
             local name=C:get_next_turf()
             local data=name and C:get_turf_data(name)
-            if data then self:TextRGB(string.format('{FFFFFF}%s %s | {5CCCE6}%s {FFFFFF}| %s {5CCCE6}%d hours',fa('LOCATION_DOT'),name,require('src.core.Rules').strip(data.owner),fa('CLOCK'),data.hours)) end
+            if data then self:TextRGB(string.format('{FFFFFF}%s %s | {5CCCE6}%s {FFFFFF}| %s {5CCCE6}%s',fa('LOCATION_DOT'),name,Rules.strip(data.owner),fa('CLOCK'),Rules.capture_time(data.hours))) end
         end
     end)
     overlay.allowed_colors={['5CCCE6']=true}

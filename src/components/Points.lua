@@ -5,6 +5,7 @@ local carboneum = require("src.core.Config")
 local fa = require("fAwesome7")
 local imgui = require("upmimgui")
 local Timer = require("src.core.Timer")
+local Rules = require("src.core.Rules")
 
 local Colors = require("src.core.Colors")
 local MainWindow = require("src.ui.MainWindow")
@@ -151,7 +152,7 @@ local function _register_event_handlers()
             for name, owner, hours in text:gmatch("{FFA500}Name:{FFFFFF} (.-) {FFA500}| {FFA500}Owner:(.-) {FFA500}| {FFA500}Captured By:{FFFFFF} .- {FFA500}| {FFA500}Hours:{FFFFFF} (%d+)") do
                 owner = owner:gsub("%s+", "", 1)
 
-                table.insert(fetched_points, { name = name, owner = owner, hours = tonumber(hours) })
+                table.insert(fetched_points, { name = name, owner = owner, hours = tonumber(hours), known = true })
             end
 
             for _, fetched_point in ipairs(fetched_points) do
@@ -198,15 +199,14 @@ local function _register_event_handlers()
         function(color, text)
             if color == Colors.YELLOW then
                 local point, captured_by = text:match("^.- has taken control of the (.-) for (.-)%.$")
-                if point and captured_by and _points[point] then
+                if point and captured_by and (_points[point] or Rules.point_code(point)) then
                     return { point, captured_by }
                 end
             end
             return false
         end,
         function(point, captured_by)
-            _points[point].owner = captured_by
-            _points[point].hours = 25
+            _points[point] = { name = point, owner = captured_by, hours = 25, known = true }
 
             _end_point_war()
         end
@@ -242,7 +242,7 @@ local function _register_event_handlers()
                     "^%* (.-) | Capper: .- | .-: (.-) | Time left: (.-)$")
 
                 if point_name and captured_by and time_left then
-                    if _points[point_name] then
+                    if _points[point_name] or Rules.point_code(point_name) then
                         return { point_name, captured_by, time_left }
                     end
                 end
@@ -270,7 +270,7 @@ local function _register_event_handlers()
                     "^.- is attempting to take over of the (.-) for (.-), they'll own it in 10 minutes.$")
 
                 if point_name and captured_by then
-                    if _points[point_name] then
+                    if _points[point_name] or Rules.point_code(point_name) then
                         return { point_name, captured_by }
                     end
                 end
@@ -315,15 +315,7 @@ function Points:get_active_point()
 end
 
 function Points:get_next_point()
-    local next_turf_name = nil
-    local lowest_hours = 25
-    for name, point in pairs(_points) do
-        if point.hours > 0 and point.hours < lowest_hours then
-            lowest_hours = point.hours
-            next_turf_name = name
-        end
-    end
-    return next_turf_name
+    return Rules.next_capture(_points, _active_point_war.name, 25)
 end
 
 function Points:get_point_data(name)
@@ -339,6 +331,21 @@ function Points:register()
     -- Automatic captures require a fresh opt-in after each script load.
     _config.auto_capture[0] = false
 
+    shared.event_handler:register("SERVER_CONNECTED", function() return true end, function()
+        _points = {}
+        _active_point_war.refresh_timer:pause()
+        _active_point_war.name = ""
+        _active_point_war.captured_by = ""
+        _active_point_war.time_left = 0
+    end)
+    -- Availability is visible even when automatic capture is disabled.
+    shared.event_handler:register("SERVER_MESSAGE", function(color, text)
+        if color ~= Colors.YELLOW then return false end
+        local name = Rules.strip(text):match("^(.-) has become available for capture%.$")
+        if name and _points[name] then return { name } end
+    end, function(name)
+        _points[name].known, _points[name].hours = true, 0
+    end)
     _register_event_handlers()
     _register_commands()
 

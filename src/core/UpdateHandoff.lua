@@ -47,7 +47,7 @@ end
 function H.snapshot(rows,war)
     local state={rows={}}
     for name,row in pairs(rows) do
-        state.rows[name]={owner=row.owner,hours=row.hours}
+        state.rows[name]={owner=row.owner,hours=row.hours,known=row.known}
     end
     if not war.refresh_timer:is_paused() then
         state.active={name=war.name,captured_by=war.captured_by,time_left=war.time_left}
@@ -57,17 +57,24 @@ end
 
 function H.restore(state,rows,points,start)
     if type(state)~='table' or type(state.rows)~='table' then return false end
+    local received=false
     for name,row in pairs(state.rows) do
         if type(name)=='string' and type(row)=='table' and type(row.owner)=='string' and type(row.hours)=='number' then
             if points then rows[name]={name=name} end
-            if rows[name] then rows[name].owner=row.owner;rows[name].hours=row.hours end
+            if rows[name] then
+                -- Older bundles snapshot every turf, including blank neutral placeholders.
+                local known=points or row.known==true or row.hours>0 or Rules.strip(row.owner)~='Neutral'
+                rows[name].owner,rows[name].hours,rows[name].known=row.owner,row.hours,known
+                if known then received=true end
+            end
         end
     end
     local active=state.active
-    if type(active)=='table' and rows[active.name] and type(active.captured_by)=='string'
+    if type(active)=='table' and type(active.name)=='string' and (rows[active.name] or (points and Rules.point_code(active.name)))
+        and type(active.captured_by)=='string'
         and type(active.time_left)=='number' then
         start(active.name,active.captured_by,active.time_left)
     end
-    return true
+    return received
 end
 return H

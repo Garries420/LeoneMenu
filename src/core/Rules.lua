@@ -96,6 +96,34 @@ function R.gang(text,color)
     end
     return {name=R.trim(name),hex=(hex or string.format('%08X',color%4294967296):sub(1,6)):upper()}
 end
+local point_codes={
+    ['fossil fuel company']='FFC', ['materials pickup 1']='MP1',
+    ['drug factory']='DF', ['materials factory 1']='MF1',
+    ['drug house']='DH', ['materials pickup 2']='MP2',
+    ['crack lab']='CL', ['materials factory 2']='MF2',
+    ['auto export company']='AEC', ['materials pickup 3']='MP3',
+    ['sprunk factory']='SF', ['materials factory 3']='MF3',
+}
+function R.point_code(name)
+    local key=R.trim(R.strip(name or '')):lower():gsub('%s+',' '):gsub('^the ','')
+    return point_codes[key]
+end
+function R.capture_time(hours)
+    if hours==0 then return 'Currently available' end
+    return hours==1 and '1 hour' or (hours..' hours')
+end
+function R.next_capture(rows,active,limit)
+    local best
+    for name,row in pairs(rows) do
+        -- A turf coordinate with no server data also starts at zero.
+        local hours=row.hours
+        if name~=active and (hours>0 or (hours==0 and row.known))
+            and (hours<limit or (best and hours==limit and name<best)) then
+            best,limit=name,hours
+        end
+    end
+    return best
+end
 function R.short_turf(name)
     name=R.trim(R.strip(name or ''))
     local short={['Pershing Square']='Pershing Sq.',['East Los Santos East']='East LS (E)',
