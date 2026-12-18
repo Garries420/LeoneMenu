@@ -1,9 +1,9 @@
 {
-  "version": "1.2.2",
+  "version": "1.2.3",
   "runtime": 5,
   "package": "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08",
   "files": 310,
-  "note": "Blackmarket > Mute fountains in Maximus Club (ON by default).",
+  "note": "Point tags, capture availability, 14s mute retries and saved radio frequency.",
   "url": "https://garries420.github.io/LeoneMenu/LeoneMenu.lua",
-  "sha256": "79989bff01893650e7404947ad042676978f3d39cad720b06286696f46aea299"
+  "sha256": "ce60840bf7a1fe33abb850efc013f433a2cb45808ac9d2d8f9f02e1da9b2544d"
 }

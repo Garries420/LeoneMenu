@@ -1899,7 +1899,7 @@ return Fixes
 end
 
 package.preload['src.components.Frequency'] = function()
--- One /stats read on the first manual enable, then use MOTDs and current-session radio confirmations.
+-- One /stats read on the first manual enable, then compare MOTDs with the last confirmed radio frequency.
 local R=require('src.core.Rules')
 local shared=require('src.shared')
 local F={}
@@ -1908,9 +1908,9 @@ local s
 local LOGIN_SCANS={{delay=3000,rows=15},{delay=6000,rows=20}}
 local function reset_session()
     local first_read_pending=s and s.first_read_pending
-    -- The saved frequency describes the previous session. Login may restore
-    -- a different frequency, so wait for this session's server messages.
+    -- Only a radio confirmation or /stats writes this cache, never a request.
     s={enabled=cfg.auto_freq[0],first_read_pending=first_read_pending,
+       current=cfg.frequency_known and tonumber(cfg.last_frequency) or nil,
        next_motd=os.clock()+300,motd_until=0,stats_until=0,stats_capture_until=0}
 end
 local function ready()
@@ -3700,6 +3700,7 @@ local carboneum = require("src.core.Config")
 local fa = require("fAwesome7")
 local imgui = require("upmimgui")
 local Timer = require("src.core.Timer")
+local Rules = require("src.core.Rules")
 
 local Colors = require("src.core.Colors")
 local MainWindow = require("src.ui.MainWindow")
@@ -3846,7 +3847,7 @@ local function _register_event_handlers()
             for name, owner, hours in text:gmatch("{FFA500}Name:{FFFFFF} (.-) {FFA500}| {FFA500}Owner:(.-) {FFA500}| {FFA500}Captured By:{FFFFFF} .- {FFA500}| {FFA500}Hours:{FFFFFF} (%d+)") do
                 owner = owner:gsub("%s+", "", 1)
 
-                table.insert(fetched_points, { name = name, owner = owner, hours = tonumber(hours) })
+                table.insert(fetched_points, { name = name, owner = owner, hours = tonumber(hours), known = true })
             end
 
             for _, fetched_point in ipairs(fetched_points) do
@@ -3893,15 +3894,14 @@ local function _register_event_handlers()
         function(color, text)
             if color == Colors.YELLOW then
                 local point, captured_by = text:match("^.- has taken control of the (.-) for (.-)%.$")
-                if point and captured_by and _points[point] then
+                if point and captured_by and (_points[point] or Rules.point_code(point)) then
                     return { point, captured_by }
                 end
             end
             return false
         end,
         function(point, captured_by)
-            _points[point].owner = captured_by
-            _points[point].hours = 25
+            _points[point] = { name = point, owner = captured_by, hours = 25, known = true }
 
             _end_point_war()
         end
@@ -3937,7 +3937,7 @@ local function _register_event_handlers()
                     "^%* (.-) | Capper: .- | .-: (.-) | Time left: (.-)$")
 
                 if point_name and captured_by and time_left then
-                    if _points[point_name] then
+                    if _points[point_name] or Rules.point_code(point_name) then
                         return { point_name, captured_by, time_left }
                     end
                 end
@@ -3965,7 +3965,7 @@ local function _register_event_handlers()
                     "^.- is attempting to take over of the (.-) for (.-), they'll own it in 10 minutes.$")
 
                 if point_name and captured_by then
-                    if _points[point_name] then
+                    if _points[point_name] or Rules.point_code(point_name) then
                         return { point_name, captured_by }
                     end
                 end
@@ -4010,15 +4010,7 @@ function Points:get_active_point()
 end
 
 function Points:get_next_point()
-    local next_turf_name = nil
-    local lowest_hours = 25
-    for name, point in pairs(_points) do
-        if point.hours > 0 and point.hours < lowest_hours then
-            lowest_hours = point.hours
-            next_turf_name = name
-        end
-    end
-    return next_turf_name
+    return Rules.next_capture(_points, _active_point_war.name, 25)
 end
 
 function Points:get_point_data(name)
@@ -4034,6 +4026,21 @@ function Points:register()
     -- Automatic captures require a fresh opt-in after each script load.
     _config.auto_capture[0] = false
 
+    shared.event_handler:register("SERVER_CONNECTED", function() return true end, function()
+        _points = {}
+        _active_point_war.refresh_timer:pause()
+        _active_point_war.name = ""
+        _active_point_war.captured_by = ""
+        _active_point_war.time_left = 0
+    end)
+    -- Availability is visible even when automatic capture is disabled.
+    shared.event_handler:register("SERVER_MESSAGE", function(color, text)
+        if color ~= Colors.YELLOW then return false end
+        local name = Rules.strip(text):match("^(.-) has become available for capture%.$")
+        if name and _points[name] then return { name } end
+    end, function(name)
+        _points[name].known, _points[name].hours = true, 0
+    end)
     _register_event_handlers()
     _register_commands()
 
@@ -4332,6 +4339,7 @@ local carboneum = require("src.core.Config")
 local fa = require("fAwesome7")
 local imgui = require("upmimgui")
 local Timer = require("src.core.Timer")
+local Rules = require("src.core.Rules")
 
 local Colors = require("src.core.Colors")
 local MainWindow = require("src.ui.MainWindow")
@@ -4474,6 +4482,7 @@ local function _register_event_handlers()
                 if _turfs[fetched_turf.name] then
                     _turfs[fetched_turf.name].owner = fetched_turf.owner
                     _turfs[fetched_turf.name].hours = fetched_turf.hours
+                    _turfs[fetched_turf.name].known = true
                 end
 
                 if fetched_turf.hours == 0 and _active_turf_war.refresh_timer:is_paused() then
@@ -4597,6 +4606,7 @@ local function _register_event_handlers()
         function(turf, captured_by)
             _turfs[turf].owner = captured_by
             _turfs[turf].hours = 73
+            _turfs[turf].known = true
 
             _end_turf_war()
         end
@@ -4710,15 +4720,7 @@ function Turfs:get_current_turf(x, y)
 end
 
 function Turfs:get_next_turf()
-    local next_turf_name = nil
-    local lowest_hours = 73
-    for name, turf in pairs(_turfs) do
-        if turf.hours > 0 and turf.hours < lowest_hours then
-            lowest_hours = turf.hours
-            next_turf_name = name
-        end
-    end
-    return next_turf_name
+    return Rules.next_capture(_turfs, _active_turf_war.name, 73)
 end
 
 function Turfs:get_turf_data(name)
@@ -4739,6 +4741,20 @@ function Turfs:register()
     -- Automatic captures require a fresh opt-in after each script load.
     _config.auto_capture[0] = false
 
+    shared.event_handler:register("SERVER_CONNECTED", function() return true end, function()
+        _end_turf_war()
+        for _, row in pairs(_turfs) do
+            row.owner, row.hours, row.known = "{2641FE}Neutral", 0, nil
+        end
+    end)
+    -- Availability is visible even when automatic capture is disabled.
+    shared.event_handler:register("SERVER_MESSAGE", function(color, text)
+        if color ~= Colors.YELLOW then return false end
+        local name = Rules.strip(text):match("^(.-) has become available for capture%.$")
+        if name and _turfs[name] then return { name } end
+    end, function(name)
+        _turfs[name].known, _turfs[name].hours = true, 0
+    end)
     _register_event_handlers()
     _register_commands()
 
@@ -5394,6 +5410,130 @@ return {
     {short='HOM', name='House of Mercy', color=0xFFFFC1},
     {short='Leone', name='Leone', color=0x2B4866},
 }
+
+end
+
+package.preload['src.core.CaptureRequests'] = function()
+-- Only automated capture lookups use this queue. The server's mute reply has no command ID.
+local Rules=require('src.core.Rules')
+local Q={}
+local commands={points=true,turfs=true,pointinfo=true,turfinfo=true}
+local queue,outstanding,recent={},{},{}
+local next_send=0
+local RESPONSE_WINDOW=5
+local MUTE_SECONDS=14
+local MAX_RETRIES=2
+
+local function remove(list,name)
+    for i,entry in ipairs(list) do
+        if entry.name==name then return table.remove(list,i) end
+    end
+end
+
+function Q.enqueue(name)
+    if not commands[name] then return false end
+    -- Several zones or zero-hour rows can request the same information at once.
+    local now=os.clock()
+    if recent[name] and now-recent[name]<RESPONSE_WINDOW then return true end
+    local due=now
+    for _,entry in ipairs(queue) do
+        if entry.name==name then return true end
+        -- A fresh lookup during a known mute can wait without provoking another warning.
+        if entry.retries>0 and now<entry.due then due=now+MUTE_SECONDS end
+    end
+    queue[#queue+1]={name=name,retries=0,due=due}
+    return true
+end
+
+function Q.connect()
+    queue,outstanding,recent={},{},{}
+    next_send=0
+    Q.enqueue('points')
+    Q.enqueue('turfs')
+end
+
+local function expire(now)
+    while outstanding[1] and now-outstanding[1].at>=RESPONSE_WINDOW do
+        table.remove(outstanding,1)
+    end
+end
+
+function Q.tick(send)
+    if not queue[1] then return end
+    local now=os.clock()
+    if now<next_send then return end
+    local index,entry
+    for i,item in ipairs(queue) do
+        if item.due<=now and (not entry or item.due<entry.due
+            or (item.due==entry.due and item.retries>0 and entry.retries==0)) then
+            index,entry=i,item
+        end
+    end
+    if not entry then return end
+    if sampGetGamestate()~=3 or not sampIsLocalPlayerSpawned() or isPauseMenuActive()
+        or sampIsChatInputActive() or sampIsDialogActive() then return end
+    expire(now)
+    table.remove(queue,index)
+    entry.at=now
+    recent[entry.name]=now
+    outstanding[#outstanding+1]=entry
+    next_send=now+1
+    send(entry.name)
+end
+
+function Q.other_send(name)
+    -- An unrelated command or chat line makes the next generic rejection ambiguous.
+    -- Leave its warning visible. Never replay a player's command.
+    outstanding={}
+    if commands[name] then
+        -- A manual attempt can replace an unsent lookup, but only a successful
+        -- answer should cancel a failed lookup's scheduled retry.
+        for i,item in ipairs(queue) do
+            if item.name==name and item.retries==0 then table.remove(queue,i);break end
+        end
+    end
+end
+
+local function answered(name)
+    remove(outstanding,name)
+    remove(queue,name)
+end
+
+function Q.dialog(title)
+    if type(title)~="string" then return end
+    if title=='{FFA500}Horizon Roleplay Points' then answered('points')
+    elseif title:match('^%{FFA500%}Horizon Roleplay Turfs %- %{FFFFFF%}Page %d+/%d+$') then answered('turfs') end
+end
+
+function Q.message(text)
+    local now=os.clock()
+    expire(now)
+    if not outstanding[1] and not queue[1] then return end
+    local plain=Rules.trim(Rules.strip(text)):gsub('^%[%d%d:%d%d:%d%d%]%s*','')
+    if plain=='Point Info:' or plain=='No family has capped the point or the point is not ready to be capped.' then
+        answered('pointinfo')
+    elseif plain=='Turf Info:' or plain=='Nobody is attempting to capture any turfs or no turfs are available for capture yet.' then
+        answered('turfinfo')
+    elseif plain:match('^%* .- | Capper: .- | .-: .- | Time left: ') then
+        local name=plain:match('^%* (.-) | Capper:')
+        answered(Rules.point_code(name) and 'pointinfo' or 'turfinfo')
+    elseif plain=='You are muted from submitting commands right now.'
+        or plain:match('^You have been muted automatically for spamming%. Please wait %d+ seconds and try again%.$') then
+        local failed=table.remove(outstanding,1)
+        if not failed then return end
+        -- Each rejection gets its own deadline. Never move a previous retry.
+        if failed.retries<MAX_RETRIES then
+            failed.retries=failed.retries+1
+            failed.due=now+MUTE_SECONDS
+            for _,item in ipairs(queue) do
+                if item.retries==0 and item.due<=now then item.due=failed.due end
+            end
+            queue[#queue+1]=failed
+        end
+        return false
+    end
+end
+return Q
 
 end
 
@@ -6288,6 +6428,34 @@ function R.gang(text,color)
     end
     return {name=R.trim(name),hex=(hex or string.format('%08X',color%4294967296):sub(1,6)):upper()}
 end
+local point_codes={
+    ['fossil fuel company']='FFC', ['materials pickup 1']='MP1',
+    ['drug factory']='DF', ['materials factory 1']='MF1',
+    ['drug house']='DH', ['materials pickup 2']='MP2',
+    ['crack lab']='CL', ['materials factory 2']='MF2',
+    ['auto export company']='AEC', ['materials pickup 3']='MP3',
+    ['sprunk factory']='SF', ['materials factory 3']='MF3',
+}
+function R.point_code(name)
+    local key=R.trim(R.strip(name or '')):lower():gsub('%s+',' '):gsub('^the ','')
+    return point_codes[key]
+end
+function R.capture_time(hours)
+    if hours==0 then return 'Currently available' end
+    return hours==1 and '1 hour' or (hours..' hours')
+end
+function R.next_capture(rows,active,limit)
+    local best
+    for name,row in pairs(rows) do
+        -- A turf coordinate with no server data also starts at zero.
+        local hours=row.hours
+        if name~=active and (hours>0 or (hours==0 and row.known))
+            and (hours<limit or (best and hours==limit and name<best)) then
+            best,limit=name,hours
+        end
+    end
+    return best
+end
 function R.short_turf(name)
     name=R.trim(R.strip(name or ''))
     local short={['Pershing Square']='Pershing Sq.',['East Los Santos East']='East LS (E)',
@@ -6736,7 +6904,7 @@ end
 function H.snapshot(rows,war)
     local state={rows={}}
     for name,row in pairs(rows) do
-        state.rows[name]={owner=row.owner,hours=row.hours}
+        state.rows[name]={owner=row.owner,hours=row.hours,known=row.known}
     end
     if not war.refresh_timer:is_paused() then
         state.active={name=war.name,captured_by=war.captured_by,time_left=war.time_left}
@@ -6746,18 +6914,25 @@ end
 
 function H.restore(state,rows,points,start)
     if type(state)~='table' or type(state.rows)~='table' then return false end
+    local received=false
     for name,row in pairs(state.rows) do
         if type(name)=='string' and type(row)=='table' and type(row.owner)=='string' and type(row.hours)=='number' then
             if points then rows[name]={name=name} end
-            if rows[name] then rows[name].owner=row.owner;rows[name].hours=row.hours end
+            if rows[name] then
+                -- Older bundles snapshot every turf, including blank neutral placeholders.
+                local known=points or row.known==true or row.hours>0 or Rules.strip(row.owner)~='Neutral'
+                rows[name].owner,rows[name].hours,rows[name].known=row.owner,row.hours,known
+                if known then received=true end
+            end
         end
     end
     local active=state.active
-    if type(active)=='table' and rows[active.name] and type(active.captured_by)=='string'
+    if type(active)=='table' and type(active.name)=='string' and (rows[active.name] or (points and Rules.point_code(active.name)))
+        and type(active.captured_by)=='string'
         and type(active.time_left)=='number' then
         start(active.name,active.captured_by,active.time_left)
     end
-    return true
+    return received
 end
 return H
 
@@ -6769,7 +6944,7 @@ local R=require('src.core.Rules')
 local default_roster=require('src.core.AllianceRoster')
 local Http=require('src.utils.AsyncHttpRequest')
 local json=require('dkjson')
-local U={version='1.2.2',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
+local U={version='1.2.3',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
 local base='https://garries420.github.io/LeoneMenu/'
 local skin_base='https://leone.lol/'
 local menu_url=base..'LeoneMenu.lua'
@@ -7031,7 +7206,7 @@ package.preload['src.main'] = function()
 __luapack_timestamp = __luapack_timestamp
 
 script_name("Leone Menu")
-script_version("1.2.2")
+script_version("1.2.3")
 script_authors("Kev", "Futurestunt", "Garry")
 
 local bit = require("bit")
@@ -7045,6 +7220,7 @@ require('src.ui.RendererRecovery')(imgui)
 require("src.ui.Widgets")
 local shared = require("src.shared")
 local ChatDedup = require("src.components.ChatDedup")
+local CaptureRequests = require("src.core.CaptureRequests")
 
 local SCRIPT_TAG = '{1E3348}[Leone Menu] {FFFFFF}'
 local SCRIPT_COLOR = 0xFF1E3348
@@ -7185,7 +7361,7 @@ function get_registered_commands()
     return registered_commands
 end
 
-function samp_send_hidden_command(command, args)
+local function send_hidden_now(command, args)
     local cmd_key = "/" .. command
     args = args or ""
 
@@ -7193,6 +7369,12 @@ function samp_send_hidden_command(command, args)
 
     _commands_state.is_script_sending_command[cmd_key] = true
     sampSendChat(full_cmd)
+end
+
+function samp_send_hidden_command(command, args)
+    if (not args or args == "") and CaptureRequests.enqueue(command) then return end
+    CaptureRequests.other_send()
+    send_hidden_now(command, args)
 end
 
 function is_command_self_sent(command)
@@ -7306,11 +7488,13 @@ local function process_player_tick()
 end
 
 function sampev.onServerMessage(color, text)
+    if CaptureRequests.message(text)==false then return false end
     local result=shared.event_handler:process("SERVER_MESSAGE",color,text)
     return ChatDedup.server(color,text,result)
 end
 
 function sampev.onInitGame()
+    CaptureRequests.connect()
     shared.event_handler:process('SERVER_CONNECTED')
 end
 
@@ -7343,6 +7527,7 @@ function sampev.onSendDialogResponse(id, button, list, input)
 end
 
 function sampev.onShowDialog(id, style, title, button1, button2, text)
+    CaptureRequests.dialog(title)
     return shared.event_handler:process("SHOW_DIALOG", id, style, title, button1, button2, text)
 end
 
@@ -7411,6 +7596,10 @@ function sampev.onSendEnterVehicle(vehicleid, passenger)
     return shared.event_handler:process("SEND_ENTER_VEHICLE", vehicleid, passenger)
 end
 
+function sampev.onSendChat()
+    CaptureRequests.other_send()
+end
+
 function sampev.onSendCommand(cmd)
     local cmd_name = cmd:match("^(%/%S*)")
     local is_script_sent = _commands_state.is_script_sending_command[cmd_name] == true
@@ -7442,7 +7631,9 @@ function sampev.onSendCommand(cmd)
         return false
     end
 
-    return shared.event_handler:process("SEND_COMMAND", cmd)
+    local result=shared.event_handler:process("SEND_COMMAND", cmd)
+    if result~=false and not is_script_sent then CaptureRequests.other_send(cmd_name:sub(2):lower()) end
+    return result
 end
 
 function imgui.DarkTheme()
@@ -7707,6 +7898,7 @@ function main()
         if os.time()-last_save>=30 then save_config();last_save=os.time() end
         shared.hotkey_manager:update()
         process_player_tick()
+        if not _is_loading_interior then CaptureRequests.tick(send_hidden_now) end
         wait(0)
     end
 end
@@ -7879,13 +8071,14 @@ local Overlay=require('src.ui.Overlay')
 local fa=require('fAwesome7')
 local Layout=require('src.ui.CaptureLayout')
 local Realign=require('src.utils.ElementRealigner')
+local Rules=require('src.core.Rules')
 local function create()
     local cfg=C:get_overlay_config()
     local active=C:get_active_point()
     local function visible()return ((not active.refresh_timer:is_paused() and cfg.display[0]) or (cfg.display_next_information[0] and C:get_next_point()~=nil)) end
     local overlay=Overlay.new(cfg,function()return Realign:is_preview('capture') or visible() end,function(self)
         if Realign:is_preview('capture') and not visible()then
-            self:TextRGB(string.format('{FFFFFF}%s Point Capper: {5CCCE6}Preview Family {FFFFFF}| Estimated Time Left: {5CCCE6}1 minute',fa('SHIELD')))
+            self:TextRGB(string.format('{FFFFFF}%s Point Capper: {5CCCE6}Preview Family (MP2) {FFFFFF}| Estimated Time Left: {5CCCE6}1 minute',fa('SHIELD')))
             return
         end
         if not active.refresh_timer:is_paused() and cfg.display[0] then
@@ -7895,11 +8088,13 @@ local function create()
             end
             local minutes=active.time_left
             local unit=minutes==1 and 'minute' or 'minutes'
-            self:TextRGB(string.format('{FFFFFF}%s Point Capper: {5CCCE6}%s {FFFFFF}| Estimated Time Left: {5CCCE6}%d %s',fa('SHIELD'),require('src.core.Rules').strip(active.captured_by),minutes,unit))
+            local name=Rules.point_code(active.name) or Rules.trim(Rules.strip(active.name or ''))
+            local location=name~='' and (' ('..name..')') or ''
+            self:TextRGB(string.format('{FFFFFF}%s Point Capper: {5CCCE6}%s%s {FFFFFF}| Estimated Time Left: {5CCCE6}%d %s',fa('SHIELD'),Rules.strip(active.captured_by),location,minutes,unit))
         elseif cfg.display_next_information[0] then
             local name=C:get_next_point()
             local data=name and C:get_point_data(name)
-            if data then self:TextRGB(string.format('{FFFFFF}%s %s | {5CCCE6}%s {FFFFFF}| %s {5CCCE6}%d hours',fa('LOCATION_DOT'),name,require('src.core.Rules').strip(data.owner),fa('CLOCK'),data.hours)) end
+            if data then self:TextRGB(string.format('{FFFFFF}%s %s | {5CCCE6}%s {FFFFFF}| %s {5CCCE6}%s',fa('LOCATION_DOT'),name,Rules.strip(data.owner),fa('CLOCK'),Rules.capture_time(data.hours))) end
         end
     end)
     overlay.prepare_layout=Layout.position_point
@@ -7940,7 +8135,7 @@ local function create()
         elseif cfg.display_next_information[0] then
             local name=C:get_next_turf()
             local data=name and C:get_turf_data(name)
-            if data then self:TextRGB(string.format('{FFFFFF}%s %s | {5CCCE6}%s {FFFFFF}| %s {5CCCE6}%d hours',fa('LOCATION_DOT'),name,require('src.core.Rules').strip(data.owner),fa('CLOCK'),data.hours)) end
+            if data then self:TextRGB(string.format('{FFFFFF}%s %s | {5CCCE6}%s {FFFFFF}| %s {5CCCE6}%s',fa('LOCATION_DOT'),name,Rules.strip(data.owner),fa('CLOCK'),Rules.capture_time(data.hours))) end
         end
     end)
     overlay.allowed_colors={['5CCCE6']=true}
@@ -10897,7 +11092,7 @@ end
 
 local package_check = require('src.core.Package')
 package_check.count=310
-package_check.note="Blackmarket > Mute fountains in Maximus Club (ON by default)."
+package_check.note="Point tags, capture availability, 14s mute retries and saved radio frequency."
 local ready, mismatch = package_check.check({
     ["lib/dkjson.lua"] = "1f56a6971ffce3021ece3afdc06163f10bee91264d0d29cc88bbbeb43cffd2d2",
     ["lib/effil.lua"] = "5685236a73337237372226bef9740a6f7cb981998912724a0e4bd326da7e96dd",
@@ -11211,7 +11406,7 @@ local ready, mismatch = package_check.check({
     ["resource/Leone Menu/tshirt.png"] = "27393db39381a38dc1bae7d9bbeaf6d10ea1d93480162f9d3f52cb05fade7021",
 })
 if not ready then
-    package_check.recover("1.2.2", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
+    package_check.recover("1.2.3", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
     return
 end
 return require('src.main')
