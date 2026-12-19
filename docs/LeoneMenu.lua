@@ -361,6 +361,7 @@ local skin_feed = require('src.components.VestSkinFeed').new()
 local H = require("src.ui.Helpers")
 local Rules = require("src.core.Rules")
 local Editor = require("src.ui.AllianceEditor")
+local EventEditor = require("src.ui.EventVestEditor")
 local Colors = require("src.core.Colors")
 local MainWindow = require("src.ui.MainWindow")
 local Overlay = require("src.ui.Overlay")
@@ -375,7 +376,10 @@ local COMMAND_MODE = {
 }
 local OFFER_REPLY_SECONDS=3
 
-local VESTER_MODE = { AUTOMATIC = 0, MANUAL = 1, URL = 2 }
+local VESTER_MODE = { AUTOMATIC = 0, MANUAL = 1, URL = 2, EVENTS = 3 }
+-- Keep the existing saved URL value while displaying Events before URL.
+local mode_order={[0]=0,1,3,2}
+local mode_selection=imgui.new.int(0)
 
 local CONFIG_PATH = "config/Leone Menu/autovest.json"
 
@@ -390,6 +394,7 @@ local default_data = {
     },
     vester_mode = imgui.new.int(VESTER_MODE.AUTOMATIC),
     skin_url = '',
+    event_targets = {names={},skins={}},
     offer_if_armor_below = imgui.new.int(48),
     groups = {},
     aim = {keys={}},
@@ -461,10 +466,13 @@ local function _process_aim_request()
     sampSendChat(string.format('/guard %d 200',request.id))
 end
 
-local function matches_skin(skin)
+local function matches_target(skin,id)
     local mode=_config.vester_mode[0]
     if mode==VESTER_MODE.AUTOMATIC then return Updates.is_alliance(skin) end
     if mode==VESTER_MODE.URL then return skin_feed.skins[skin]==true end
+    if mode==VESTER_MODE.EVENTS then
+        return EventEditor.matches(_config.event_targets,skin,sampGetPlayerNickname(id))
+    end
     if mode==VESTER_MODE.MANUAL then
         for _,group in ipairs(_config.groups) do
             for _,id in ipairs(group.skins) do if id==skin then return true end end
@@ -488,7 +496,7 @@ local function _find_closest_valid_player(attempt)
         if (connected and id==local_id) or player==PLAYER_PED or not doesCharExist(player)
             or sampIsPlayerPaused(id) or isCharPlayingAnim(player,'KILL_Knife_Ped_Die') then return false end
 
-        if not matches_skin(getCharModel(player)) then return false end
+        if not matches_target(getCharModel(player),id) then return false end
 
         local health=sampGetPlayerHealth(id)
         if health<=0 then return false end
@@ -678,7 +686,7 @@ local function announce_mode()
         end
         sampAddChatMessage(line,0xFF1E3348)
     else
-        msg('Vester Mode: '..(mode==VESTER_MODE.URL and 'URL' or 'Manual'))
+        msg('Vester Mode: '..(mode==VESTER_MODE.URL and 'URL' or mode==VESTER_MODE.EVENTS and 'Events' or 'Manual'))
     end
 end
 
@@ -786,6 +794,7 @@ end
 local vest_mode_tips={
     'This will vest the alliance skins added by Garries/Garry manually. If outdated, speak to him.',
     'This allows you to edit the skins yourself. It unlocks a cogwheel that allows you to fully customize the skins you want it to vest.',
+    'This is mainly for events, it allows you to vest specific users or specific skins. I.E team deathmatch or events where you team up',
     "If you're technical enough to know what an HTML URL is, you can add your HTML skins list here and it will choose those skin IDs.",
 }
 
@@ -799,24 +808,31 @@ function AutoVest:render_ui_settings()
         imgui.SameLine(width-250)
         imgui.SegmentedControl('command_mode',{'Normal','DD'},_config.command_mode.current,imgui.ImVec2(250,0))
         imgui.Separator()
-        local mode_width=315
-        imgui.Text('Alliance skins to be vested')
-        if _config.vester_mode[0]==VESTER_MODE.MANUAL then
-            imgui.SameLine(width-mode_width-40)
+        local mode_width=math.min(420,width-44)
+        local label='Alliance skins to be vested'
+        imgui.Text(label)
+        local stacked=width-mode_width-50<imgui.CalcTextSize(label).x
+        local current=_config.vester_mode[0]
+        if current==VESTER_MODE.MANUAL or current==VESTER_MODE.EVENTS then
+            if not stacked then imgui.SameLine(width-mode_width-40) end
             if imgui.AnimButton(fa('GEAR')) then
-                Editor:show(_config.groups,function(groups)
-                    local previous=_config.groups
-                    _config.groups=groups
+                local is_event=current==VESTER_MODE.EVENTS
+                local editor=is_event and EventEditor or Editor
+                local key=is_event and 'event_targets' or 'groups'
+                editor:show(_config[key],function(value)
+                    local previous=_config[key]
+                    _config[key]=value
                     if self:save_config() then return true end
-                    _config.groups=previous
+                    _config[key]=previous
                     return false
                 end)
             end
-        end
-        imgui.SameLine(width-mode_width)
-        local previous_mode=_config.vester_mode[0]
-        imgui.SegmentedControl('alliance_mode',{'Automatic','Manual','URL'},_config.vester_mode,imgui.ImVec2(mode_width,0),vest_mode_tips)
-        if _config.vester_mode[0]~=previous_mode then self:save_config() end
+            imgui.SameLine(width-mode_width)
+        elseif not stacked then imgui.SameLine(width-mode_width) end
+        mode_selection[0]=mode_order[current] or 0
+        imgui.SegmentedControl('alliance_mode',{'Automatic','Manual','Events','URL'},mode_selection,imgui.ImVec2(mode_width,0),vest_mode_tips)
+        local selected=mode_order[mode_selection[0]]
+        if selected~=current then _config.vester_mode[0]=selected;self:save_config() end
         if _config.vester_mode[0]==VESTER_MODE.URL then
             local url,changed=H.input('##vest_skin_url',_config.skin_url,'HTML url here...',imgui.GetContentRegionAvail().x,2048)
             if changed then
@@ -839,6 +855,7 @@ function AutoVest:render_ui_settings()
     require('src.components.AcceptVest'):render_ui_settings()
     H.position({_config.overlay,require('src.components.AcceptVest'):get_overlay_config()},'vesting')
     Editor:render()
+    EventEditor:render()
 end
 return AutoVest
 
@@ -1623,11 +1640,7 @@ function E:get_config() return cfg end
 function E:save_config() return Config.save(file,cfg) end
 function E:render_frisk(width) H.bind('Aim and frisk a player','aim_frisk',cfg.frisk,width) end
 function E:render_repair(width) H.bind('Offer $1 repair to nearest driver or passenger','repair_nearest',cfg.repair,width) end
-function E:render_radio(width)
-    H.toggle('Sync alliance frequency - leone.lol first, then /fmotd','auto_freq',cfg.auto_freq,width,
-        'The alliance radio updates automatically when a leader changes it.\nUntil the feed is available, the menu uses the Family MOTD.')
-    if cfg.auto_freq[0] then imgui.Text('Frequency feed: '..require('src.components.RadioFeed').status) end
-end
+function E:render_radio(width) H.toggle('Checks /fmotd for alliance frequency and changes freq','auto_freq',cfg.auto_freq,width,'Listens for /fmotd in chat to read the freq and auto swaps to the newest one, it does an automatic silent check every 5 minutes also') end
 function E:render_random()
     imgui.DrawChild('Random',function(width)
         imgui.Text('Parachute')
@@ -1908,13 +1921,11 @@ package.preload['src.components.Frequency'] = function()
 -- One /stats read on the first manual enable, then compare MOTDs with the last confirmed radio frequency.
 local R=require('src.core.Rules')
 local shared=require('src.shared')
-local Feed=require('src.components.RadioFeed')
 local F={}
 local cfg,save
 local s
 local LOGIN_SCANS={{delay=3000,rows=15},{delay=6000,rows=20}}
 local function reset_session()
-    Feed.reset()
     local first_read_pending=s and s.first_read_pending
     -- Only a radio confirmation or /stats writes this cache, never a request.
     s={enabled=cfg.auto_freq[0],first_read_pending=first_read_pending,
@@ -1935,7 +1946,6 @@ local function request_motd()
 end
 local function observe_motd(freq,now)
     s.login_attempt=nil
-    if s.alliance then return end
     s.desired=freq;s.desired_at=now;s.need_apply=true
     if cfg.auto_freq[0] then s.next_motd=now+300 end
 end
@@ -2023,8 +2033,6 @@ function F:tick()
             elseif not s.desired_at or now-s.desired_at>300 then s.next_motd=now end
             s.need_apply=true
         else
-            Feed.reset()
-            if s.alliance then s.desired=nil;s.desired_at=nil;s.alliance=nil end
             s.first_read_pending=false;s.stats_until=0;s.stats_capture_until=0
             s.motd_until=0;s.pending=nil;s.need_apply=false
             s.login_attempt=nil
@@ -2040,17 +2048,9 @@ function F:tick()
     end
     if s.pending and now>s.set_until then s.pending=nil end
     if not ready() then return end
-    local rev,freq,waiting=Feed.poll(now)
-    if freq and rev>= (tonumber(cfg.alliance_revision) or 0) and (not s.alliance or rev>s.alliance) then
-        s.alliance=rev
-        s.desired=freq;s.desired_at=now;s.need_apply=true
-        s.login_attempt=nil
-        if cfg.alliance_revision~=rev then cfg.alliance_revision=rev;save() end
-    end
     if s.first_read_pending then s.first_read_pending=false;first_read();return end
-    if waiting then return end
     if s.stats_until>0 then return end
-    if not s.alliance and now>=s.next_motd then request_motd()end
+    if now>=s.next_motd then request_motd()end
     if s.need_apply and s.desired~=nil then
         s.need_apply=false
         if s.current~=s.desired and s.pending~=s.desired then
@@ -2063,9 +2063,6 @@ function F:register(settings,on_save)
     cfg=settings;save=on_save
     reset_session()
     self.initialized=false
-    if addEventHandler then
-        addEventHandler('onScriptTerminate',function(script) if script==thisScript() then Feed.reset() end end)
-    end
     shared.event_handler:register('SERVER_CONNECTED',function()return true end,reset_session)
     shared.event_handler:register('SHOW_DIALOG',function(id,style,title,button)
         return (style==2 or style==3) and R.trim(R.strip(title)):lower()=='login' and R.trim(R.strip(button)):lower()=='login'
@@ -4113,71 +4110,6 @@ return Points
 
 end
 
-package.preload['src.components.RadioFeed'] = function()
-local Transport=require('src.utils.RadioTransport')
-local Feed={status='Off'}
-local job,started,waitUntil,retry,backoff,lastMessage
-local function close()
-    Transport.stop(job)
-    job=nil;lastMessage=nil
-end
-function Feed.reset()
-    close()
-    started,waitUntil,retry,backoff=nil,nil,0,3
-    Feed.status='Off'
-end
-local function parse(text)
-    local data=require('dkjson').decode(text)
-    if type(data)~='table' or type(data.revision)~='number' or data.revision%1~=0 or data.revision<0 then return end
-    if data.revision==0 then return 0 end
-    local f=data.frequency
-    if type(f)=='string' and #f<=15 and f:match('^%-?%d+$') then return data.revision,tonumber(f) end
-end
--- First snapshot has priority over the login MOTD. A heartbeat never issues a command.
-function Feed.poll(now)
-    if not sampGetCurrentServerName then return end
-    if job then
-        local state=job.state
-        if state.message and lastMessage~=state.message then
-            lastMessage=state.message
-            local rev,freq=parse(lastMessage)
-            if rev then
-                waitUntil=nil;backoff=3
-                Feed.status=rev==0 and 'Waiting for first change' or 'Live'
-                return rev,freq
-            end
-        end
-        local stale=state.seen and os.time()-state.seen>45 or not state.seen and now-started>12
-        if stale or Transport.done(job) then
-            close()
-            retry=now+backoff+math.random(0,3)
-            backoff=math.min(backoff*2,120)
-            waitUntil=nil
-            Feed.status='Reconnecting'
-        end
-    elseif now>=retry then
-        if not Transport.horizon() then
-            Feed.status='Outside Horizon Roleplay'
-            retry=now+15
-            return
-        end
-        local ok,result=pcall(Transport.start,'live')
-        if ok then
-            job=result
-            if not started then waitUntil=now+5 end
-            started=now
-            Feed.status='Connecting'
-        else
-            retry=now+60;Feed.status='Connection unavailable'
-        end
-    end
-    return nil,nil,waitUntil and now<waitUntil
-end
-Feed.reset()
-return Feed
-
-end
-
 package.preload['src.components.Regroup'] = function()
 local imgui=require('upmimgui')
 local R=require('src.core.Rules')
@@ -5936,37 +5868,70 @@ return EventHandler
 end
 
 package.preload['src.core.GangImport'] = function()
--- Five-minute in-session cache; hiding the list never repeats /gangs.
+-- Count numbered slots for completeness, but display only occupied ones.
 local R=require('src.core.Rules')
 local shared=require('src.shared')
-local G={rows={},visible=false,importing=false,cached_at=nil,last_request=-300}
-function G:toggle()
-    self.visible=not self.visible
-    if not self.visible or self.importing then return end
+local G={rows={},visible=false,importing=false,last_request=-300}
+function G:refresh()
     local now=os.clock()
-    if self.cached_at and now-self.cached_at<300 then return end
-    if now-self.last_request<6 then return end
-    self.buffer={};self.importing=true;self.started=now;self.last=nil;self.last_request=now
+    if self.importing or now-self.last_request<6 then return end
+    self.capture={started=now,slots={},names={},count=0,max=0}
+    self.importing=true;self.last_request=now;self.error=nil
     samp_send_hidden_command('gangs')
 end
-local function finish()
-    G.importing=false
-    if #G.buffer>0 then G.rows=G.buffer;G.cached_at=os.clock() end
-    G.buffer=nil;G.last=nil
+function G:toggle()
+    self.visible=not self.visible
+    local now=os.clock()
+    if not self.visible or (self.cached_at and now-self.cached_at<300) then return end
+    self:refresh()
+end
+local function finish(timeout)
+    local c=G.capture
+    G.importing=false;G.capture=nil
+    if timeout or c.bad or c.count==0 or c.max~=c.count then
+        G.error='Incomplete gang list. Try Refresh again.'
+        return
+    end
+    local rows={}
+    for i=1,c.count do
+        local row=c.slots[i]
+        if not row.vacant then rows[#rows+1]=row end
+    end
+    G.rows=rows;G.slotCount=c.count;G.cached_at=os.clock()
 end
 shared.event_handler:register('SERVER_MESSAGE',function(color,text)
     return G.importing and {color,text} or false
 end,function(color,text)
-    if os.clock()-G.started>6 then finish();return end
-    local row=R.gang(text,color)
-    if row then
-        for _,g in ipairs(G.buffer) do if g.name==row.name then return false end end
-        G.buffer[#G.buffer+1]=row;G.last=os.clock();return false
+    local now=os.clock()
+    local c=G.capture
+    if now-c.started>6 then finish(true);return end
+    text=text:gsub('^%s*%[%d%d:%d%d:%d%d%]%s*','')
+    local plain=R.trim(R.strip(text))
+    if plain=='Gangs:' then
+        if c.header or c.count>0 then c.bad=true end
+        c.header=true;return false
     end
-    if R.trim(R.strip(text))=='Gangs:' then return false end
+    if not plain:match('^%*%s*%d+%.') or not (plain:find('| Leader:',1,true) or plain:match('|%s*Online:')) then return end
+    local row=R.gang(text,color)
+    c.last=now
+    if not row or c.slots[row.id] then c.bad=true;return false end
+    c.count=c.count+1;c.max=math.max(c.max,row.id);c.slots[row.id]=row
+    if not row.vacant then
+        local key=row.name:lower()
+        if c.names[key] then c.bad=true end
+        c.names[key]=true
+    end
+    return false
 end)
 shared.event_handler:register('PED_TICK',function()return G.importing end,function()
-    if (G.last and os.clock()-G.last>0.6) or os.clock()-G.started>6 then finish() end
+    local c=G.capture
+    local quiet=G.slotCount and c.count<G.slotCount and 1 or 0.6
+    if os.clock()-c.started>6 then finish(true)
+    elseif c.last and os.clock()-c.last>=quiet then finish(false) end
+end)
+shared.event_handler:register('SERVER_CONNECTED',function()return true end,function()
+    G.rows={};G.visible=false;G.importing=false;G.last_request=-300
+    G.cached_at=nil;G.capture=nil;G.slotCount=nil;G.error=nil
 end)
 return G
 
@@ -6530,15 +6495,26 @@ function R.matches(query,players)
     return #exact>0 and exact or partial
 end
 function R.gang(text,color)
-    local plain=R.strip(text)
-    local name=plain:match('^%s*%*%s*%d+%.%s*(.-)%s*|')
-    if not name or not plain:match('|%s*Leader:') or not plain:match('|%s*Online:%s*%d+') then return nil end
+    local plain=R.trim(R.strip(text))
+    local id,name,leader,fields=plain:match('^%*%s*(%d+)%.%s*(.-)%s*|%s*Leader:%s*(.-)%s*|%s*(.+)$')
+    id=tonumber(id)
+    if not id or id<1 or name=='' or leader=='' then return end
+    local members,online=fields:match('^Members:%s*(%d+)%s*|%s*Online:%s*(%d+)$')
+    online=online or fields:match('^Online:%s*(%d+)$')
+    if not online then return end
+    local function empty(s) return s:lower()=='none' or s:lower()=='empty' end
+    if empty(name) then
+        if empty(leader) and tonumber(online)==0 and (not members or tonumber(members)==0) then
+            return {id=id,vacant=true}
+        end
+        return
+    end
     local prefix=text:match('^(.-)|') or ''
     local hex
     for tag,rest in prefix:gmatch('{(%x%x%x%x%x%x)}([^{}]*)') do
         if rest:find(name,1,true) then hex=tag end
     end
-    return {name=R.trim(name),hex=(hex or string.format('%08X',color%4294967296):sub(1,6)):upper()}
+    return {id=id,name=name,hex=(hex or string.format('%08X',color%4294967296):sub(1,6)):upper()}
 end
 local point_codes={
     ['fossil fuel company']='FFC', ['materials pickup 1']='MP1',
@@ -7056,7 +7032,7 @@ local R=require('src.core.Rules')
 local default_roster=require('src.core.AllianceRoster')
 local Http=require('src.utils.AsyncHttpRequest')
 local json=require('dkjson')
-local U={version='1.2.4',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
+local U={version='1.2.5',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
 local base='https://garries420.github.io/LeoneMenu/'
 local skin_base='https://leone.lol/'
 local menu_url=base..'LeoneMenu.lua'
@@ -7318,7 +7294,7 @@ package.preload['src.main'] = function()
 __luapack_timestamp = __luapack_timestamp
 
 script_name("Leone Menu")
-script_version("1.2.4")
+script_version("1.2.5")
 script_authors("Kev", "Futurestunt", "Garry")
 
 local bit = require("bit")
@@ -8289,29 +8265,49 @@ function E:show(groups,on_save)
     self.groups={}
     for i,g in ipairs(groups)do self.groups[i]=g end
     self.on_save=on_save;self.open=true
+    Import.visible=false
     clear_fields(self)
+end
+local function apply_fields(editor)
+    local name=R.trim(editor.name)
+    local ids=R.skins(editor.skins)
+    if name=='' or not editor.hex:match('^%x%x%x%x%x%x$') or not ids then
+        editor.error='Enter a name, six HEX digits and valid skin IDs.'
+        return false
+    end
+    editor.groups[editor.index or (#editor.groups+1)]={name=name,hex=editor.hex:upper(),skins=ids}
+    return true
 end
 local function color(hex)
     local n=tonumber(hex,16) or 0
     return imgui.ImVec4(math.floor(n/65536)/255,math.floor(n/256)%256/255,n%256/255,1)
 end
 function E:render()
-    if self.open then imgui.OpenPopup('Add gang');self.open=false end
+    if self.open then imgui.OpenPopup('Manual gangs');self.open=false end
     local display=imgui.GetIO().DisplaySize
     local width=math.min(460,display.x-32)
     local height=math.min(740,display.y-48)
     imgui.SetNextWindowSize(imgui.ImVec2(width,height),imgui.Cond.Always)
-    if not imgui.BeginPopupModal('Add gang',nil,imgui.WindowFlags.NoResize+imgui.WindowFlags.NoScrollbar+imgui.WindowFlags.NoScrollWithMouse)then return end
+    if not imgui.BeginPopupModal('Manual gangs',nil,imgui.WindowFlags.NoResize+imgui.WindowFlags.NoScrollbar+imgui.WindowFlags.NoScrollWithMouse)then return end
     local avail=imgui.GetContentRegionAvail()
     imgui.BeginChild('gang_editor_body',imgui.ImVec2(0,math.max(80,avail.y-58)),false)
+    local save_edit=false
+    if self.index then
+        imgui.TextColored(imgui.ImVec4(.58,.8,1,1),'Editing  /  %s',self.groups[self.index].name)
+        imgui.Separator()
+    end
     if imgui.AnimButton(fa('SHIRT')..' Skins') then
         Picker:show(R.skins(self.skins) or {},function(ids)self.skins=table.concat(ids,', ')end)
     end
     if imgui.IsItemHovered()then imgui.SetTooltip('Choose skins by clicking their images.')end
     imgui.SameLine()
     if imgui.AnimButton('Auto import')then Import:toggle()end
-    if imgui.IsItemHovered()then imgui.SetTooltip('Displays every available gangs from /gangs. pick one and it auto chooses its name and color code')end
+    if imgui.IsItemHovered()then imgui.SetTooltip('Choose a gang from /gangs to fill in its name and color.')end
     if Import.visible then
+        imgui.SameLine()
+        if imgui.AnimButton('Refresh') then Import:refresh() end
+        if imgui.IsItemHovered() then imgui.SetTooltip('Check /gangs again. Allow six seconds between requests.') end
+        if Import.error then imgui.TextWrapped(Import.error) end
         if Import.importing then imgui.TextDisabled('Importing gangs...')end
         for i,g in ipairs(Import.rows)do
             imgui.PushStyleColor(imgui.Col.Text,color(g.hex))
@@ -8329,15 +8325,13 @@ function E:render()
     imgui.SameLine();imgui.ColorButton('##color_preview',color(self.hex))
     imgui.Text('Skins (ID)');self.skins=H.input('##gang_skins',self.skins,'1, 2, 3, 10, 11, 22, 35',field_width,2048)
     if imgui.IsItemHovered()then imgui.SetTooltip('Format: 1, 2, 3, 10, 11, 22, 35')end
-    if imgui.AnimButton('Add')then
-        local name=R.trim(self.name)
-        local ids=R.skins(self.skins)
-        if name=='' or not self.hex:match('^%x%x%x%x%x%x$') or not ids then
-            self.error='Enter a name, six HEX digits and valid skin IDs.'
-        else
-            self.groups[self.index or (#self.groups+1)]={name=name,hex=self.hex:upper(),skins=ids}
-            clear_fields(self)
-        end
+    if self.index then
+        if imgui.AnimButton('Cancel edit') then clear_fields(self) end
+        imgui.SameLine()
+        save_edit=imgui.AnimButton('Save changes')
+        if imgui.IsItemHovered() then imgui.SetTooltip('Save this edit and all staged groups, then close.') end
+    elseif imgui.AnimButton('Add') and apply_fields(self) then
+        clear_fields(self)
     end
     if self.error then imgui.TextWrapped(self.error)end
     if #self.groups>0 then
@@ -8349,7 +8343,7 @@ function E:render()
                 clear_fields(self)
             else
                 imgui.SameLine()
-                if imgui.Selectable(g.name,false,imgui.SelectableFlags.NoAutoClosePopups)then
+                if imgui.Selectable(g.name,self.index==i,imgui.SelectableFlags.NoAutoClosePopups)then
                     self.name=g.name;self.hex=g.hex;self.skins=table.concat(g.skins,', ');self.index=i;self.error=nil
                 end
             end
@@ -8359,7 +8353,7 @@ function E:render()
     imgui.EndChild()
     imgui.Separator()
     local button_width=math.min(150,(imgui.GetContentRegionAvail().x-12)/2)
-    if imgui.AnimButton('Save',imgui.ImVec2(button_width,38))then
+    if (imgui.AnimButton('Save',imgui.ImVec2(button_width,38)) or save_edit) and (not self.index or apply_fields(self)) then
         if self.on_save(self.groups) then imgui.CloseCurrentPopup()
         else self.error='Could not save groups. Please try again.' end
     end
@@ -8490,6 +8484,160 @@ function D.start(recovery)
     end)
 end
 return D
+
+end
+
+package.preload['src.ui.EventVestEditor'] = function()
+local ui=require('upmimgui')
+local H=require('src.ui.Helpers')
+local Rules=require('src.core.Rules')
+local Picker=require('src.ui.SkinPicker')
+local E={}
+local title='Event vesting'
+local function copy(items)
+    local result={}
+    for i,value in ipairs(items) do result[i]=value end
+    return result
+end
+local function key(name) return (name:lower():gsub(' +','_')) end
+local function contains(names,name)
+    local wanted=key(name)
+    for _,other in ipairs(names) do if key(other)==wanted then return true end end
+    return false
+end
+function E.matches(targets,skin,name)
+    for _,id in ipairs(targets.skins) do if id==skin then return true end end
+    return name~=nil and contains(targets.names,name)
+end
+function E:show(targets,save)
+    self.names=copy(targets.names)
+    self.skins=copy(targets.skins)
+    self.save=save
+    self.open=true
+    self.query='';self.error=nil;self.results={};self.search=nil
+end
+local function suggestions(self,query)
+    if query=='' then return {} end
+    local now=os.clock()
+    if query==self.search and now<self.next_search then return self.results end
+    self.search=query;self.next_search=now+0.5
+    local names={}
+    local ok,own=sampGetPlayerIdByCharHandle(PLAYER_PED)
+    for id=0,sampGetMaxPlayerId(false) do
+        if not (ok and own==id) and sampIsPlayerConnected(id) then
+            local name=sampGetPlayerNickname(id)
+            if name and key(name):find(query,1,true) and not contains(self.names,name) then
+                names[#names+1]=name
+            end
+        end
+    end
+    table.sort(names,function(a,b)
+        local x,y=key(a),key(b)
+        local i,j=x:find(query,1,true),y:find(query,1,true)
+        if i==j then return x<y end
+        return i<j
+    end)
+    self.results=names
+    return names
+end
+local function add(self,name)
+    if #name<3 or #name>24 or not name:match('^[%w_%.%[%]%(%)%$@=]+$') then
+        self.error='Enter a full player name or choose a suggestion.'
+    elseif contains(self.names,name) then self.error='Player already added.'
+    else
+        self.names[#self.names+1]=name
+        self.query='';self.error=nil;self.search=nil
+    end
+end
+local function heading(label,count)
+    ui.TextColored(ui.ImVec4(.58,.8,1,1),'%s',label..'   /   '..count)
+end
+local function players(self)
+    heading('Players',#self.names)
+    local width=ui.GetContentRegionAvail().x
+    self.query=H.input('##event_name',self.query,'Search the tab list',width-68,24)
+    ui.SameLine()
+    if ui.AnimButton('Add##event',ui.ImVec2(60,0)) then add(self,(Rules.trim(self.query):gsub(' +','_'))) end
+    local query=key(Rules.trim(self.query))
+    if query~='' then
+        local matches=suggestions(self,query)
+        ui.BeginChild('suggestions',ui.ImVec2(0,math.min(120,ui.GetContentRegionAvail().y*.5)),true)
+        if #matches==0 then ui.TextWrapped('No online matches. Use Add for a full offline name.') end
+        for _,name in ipairs(matches) do
+            if ui.Selectable(name..'##online',false,ui.SelectableFlags.NoAutoClosePopups) then add(self,name) end
+        end
+        ui.EndChild()
+    end
+    ui.Separator()
+    if #self.names==0 then ui.TextDisabled('No players selected') end
+    for i,name in ipairs(self.names) do
+        ui.PushID(i)
+        local remove=ui.AnimButton('-##player')
+        ui.SameLine();ui.TextUnformatted(name)
+        ui.PopID()
+        if remove then table.remove(self.names,i);self.search=nil;break end
+    end
+end
+local function skins(self)
+    heading('Skins',#self.skins)
+    if ui.AnimButton('Choose skins',ui.ImVec2(ui.GetContentRegionAvail().x,0)) then
+        Picker:show(self.skins,function(ids) self.skins=ids end)
+    end
+    ui.Separator()
+    if #self.skins==0 then ui.TextDisabled('No skins selected')
+    else ui.TextDisabled('Click a skin to remove it.') end
+    local cols=math.max(1,math.floor(ui.GetContentRegionAvail().x/94))
+    if #self.skins>0 and ui.BeginTable('event_grid',cols) then
+        local remove
+        for i,id in ipairs(self.skins) do
+            ui.TableNextColumn();ui.PushID(id)
+            local pos=ui.GetCursorScreenPos()
+            local size=ui.ImVec2(80,130)
+            local tex=ui.IsRectVisible(size) and Picker:texture(id)
+            if ui.InvisibleButton('##event_skin',size) then remove=i end
+            local hover=ui.IsItemHovered()
+            local draw=ui.GetWindowDrawList()
+            local bottom=ui.ImVec2(pos.x+80,pos.y+130)
+            local bg=hover and ui.ImVec4(.45,.16,.18,1) or ui.ImVec4(.11,.16,.22,1)
+            draw:AddRectFilled(pos,bottom,ui.GetColorU32(bg),6)
+            if tex then draw:AddImage(tex,ui.ImVec2(pos.x+10,pos.y),ui.ImVec2(pos.x+70,pos.y+106)) end
+            local label='ID '..id
+            draw:AddText(ui.ImVec2(pos.x+40-ui.CalcTextSize(label).x/2,pos.y+106),0xFFFFFFFF,label)
+            if hover then ui.SetTooltip('Remove skin '..id) end
+            ui.PopID()
+        end
+        ui.EndTable()
+        if remove then table.remove(self.skins,remove) end
+    end
+end
+function E:render()
+    if self.open then ui.OpenPopup(title);self.open=false end
+    if not ui.IsPopupOpen(title) then return end
+    local screen=ui.GetIO().DisplaySize
+    ui.SetNextWindowSize(ui.ImVec2(math.min(820,screen.x-32),math.min(570,screen.y-40)),ui.Cond.Always)
+    if not ui.BeginPopupModal(title,nil,ui.WindowFlags.NoResize) then return end
+    ui.TextWrapped('Auto Vest matches any listed player or anyone wearing a selected skin.')
+    ui.Separator()
+    local space=ui.GetContentRegionAvail()
+    local height=math.max(135,space.y-92)
+    ui.BeginChild('event_players',ui.ImVec2(math.floor(space.x*.46),height),true)
+    players(self);ui.EndChild()
+    ui.SameLine()
+    ui.BeginChild('event_skins',ui.ImVec2(0,height),true)
+    skins(self);ui.EndChild()
+    ui.Separator()
+    if ui.AnimButton('Save event',ui.ImVec2(145,36)) then
+        if self.save({names=self.names,skins=self.skins}) then ui.CloseCurrentPopup()
+        else self.error='Could not save event. Try again.' end
+    end
+    ui.SameLine()
+    if ui.AnimButton('Cancel##event',ui.ImVec2(110,36)) then ui.CloseCurrentPopup() end
+    if self.error then ui.TextWrapped(self.error)
+    elseif #self.names+#self.skins==0 then ui.TextDisabled('An empty list will vest nobody.') end
+    Picker:render()
+    ui.EndPopup()
+end
+return E
 
 end
 
@@ -9241,7 +9389,7 @@ local sections={
     {'home','Credits','Sputnik credits','Kev and Futurestunt','Garry forum and Discord'},
     {'home',false,'Reload Leone Menu','Check for updates','Alliance skins revision','Alliance skins included'},
     {'auto_vest','Auto Vest','Automatically vest nearby players - /avest','Aim and vest',
-        'Command mode - /avmode or /ddmode to swap between Normal and DD','Alliance skins to be vested','Add gang and Auto import /gangs','HTML skin list URL',
+        'Command mode - /avmode or /ddmode to swap between Normal and DD','Alliance skins to be vested','Add gang and Auto import /gangs','Events - vest players by name or skin','HTML skin list URL',
         'Vest interval (seconds)','Offer if vest is below','Show offered-to overlay'},
     {'auto_vest','Accept Vest','Automatically accept vest offers priced at $200 - /av',
         'Automatically use faid - /afaid',
@@ -9249,7 +9397,7 @@ local sections={
         'Automatically stop accepting vest offers upon point completion','Show offered-by overlay'},
     {'auto_vest','Position##vesting','Vest overlay position and scroll wheel size','Overlay Style - Stacked and Vertical','Reset size of vest overlays'},
     {'backup','Backup','Show active backup requests','Gang backup keybind','All custom locations','Mention wanted level'},
-    {'backup','Portable Radio','Show frequency in chat messages','Sync alliance frequency - leone.lol first, then /fmotd'},
+    {'backup','Portable Radio','Show frequency in chat messages','Checks /fmotd for alliance frequency and changes freq'},
     {'backup','Position & Appearance##backup','Backup overlay position','Draw a background','Draw a border'},
     {'backup','Style Properties##backup','Font size','Padding','Border Thickness','Rounding'},
     {'blackmarket','Blackmarket','Select mode - /bms','Purchase keybind','Current Mode','Purchase gap (ms)','Mute fountains in Maximus Club',
@@ -9337,6 +9485,14 @@ function S:toggle(id)
         for i,n in ipairs(self.ids)do if n==id then table.remove(self.ids,i);break end end
     else self.selected[id]=true;self.ids[#self.ids+1]=id end
 end
+function S:texture(id)
+    if self.textures[id]==nil then
+        local folder=(id==1 or id==2) and 'skin-overrides/' or 'skins/'
+        local ok,tex=pcall(imgui.CreateTextureFromFile,getWorkingDirectory()..'/resource/Leone Menu/'..folder..id..'.png')
+        self.textures[id]=ok and tex or false
+    end
+    return self.textures[id]
+end
 function S:render()
     if not self.open then return end
     if not imgui.IsPopupOpen('Skin images')then imgui.OpenPopup('Skin images')end
@@ -9355,11 +9511,7 @@ function S:render()
                 if self.query=='' or tostring(s.id):find(self.query,1,true)then
                     imgui.TableNextColumn();imgui.PushID(s.id)
                     local visible=imgui.IsRectVisible(imgui.ImVec2(s.width,s.height))
-                    if self.textures[s.id]==nil and visible then
-                        local folder=(s.id==1 or s.id==2)and 'skin-overrides/' or 'skins/'
-                        local ok,tex=pcall(imgui.CreateTextureFromFile,getWorkingDirectory()..'/resource/Leone Menu/'..folder..s.id..'.png')
-                        self.textures[s.id]=ok and tex or false
-                    end
+                    if visible then self:texture(s.id) end
                     local origin=imgui.GetCursorScreenPos()
                     local size=imgui.ImVec2(s.width,s.height)
                     local finish=imgui.ImVec2(origin.x+size.x,origin.y+size.y)
@@ -10746,113 +10898,6 @@ return Player
 
 end
 
-package.preload['src.utils.RadioTransport'] = function()
--- Public read-only live feed. Never follow redirects.
-local T={}
-function T.horizon()
-    if not sampGetCurrentServerName then return true end
-    local name=(sampGetCurrentServerName() or ''):lower()
-    return name:find('horizon roleplay',1,true)~=nil or name:find('hzgaming.net',1,true)~=nil
-end
-
--- Keep all blocking Windows calls off MoonLoader's render thread.
-local function worker(state,action,payload)
-    local ffi=require('ffi')
-    ffi.cdef[[
-        void* __stdcall WinHttpOpen(const unsigned short*,unsigned long,const unsigned short*,const unsigned short*,unsigned long);
-        void* __stdcall WinHttpConnect(void*,const unsigned short*,unsigned short,unsigned long);
-        void* __stdcall WinHttpOpenRequest(void*,const unsigned short*,const unsigned short*,const unsigned short*,const unsigned short*,const unsigned short**,unsigned long);
-        int __stdcall WinHttpSetTimeouts(void*,int,int,int,int);
-        int __stdcall WinHttpSetOption(void*,unsigned long,void*,unsigned long);
-        int __stdcall WinHttpSendRequest(void*,const unsigned short*,unsigned long,const char*,unsigned long,unsigned long,uintptr_t);
-        int __stdcall WinHttpReceiveResponse(void*,void*);
-        int __stdcall WinHttpQueryHeaders(void*,unsigned long,const unsigned short*,void*,unsigned long*,unsigned long*);
-        int __stdcall WinHttpReadData(void*,void*,unsigned long,unsigned long*);
-        int __stdcall WinHttpCloseHandle(void*);
-        void* __stdcall WinHttpWebSocketCompleteUpgrade(void*,uintptr_t);
-        unsigned long __stdcall WinHttpWebSocketReceive(void*,void*,unsigned long,unsigned long*,int*);
-        unsigned long __stdcall WinHttpWebSocketShutdown(void*,unsigned short,void*,unsigned long);
-    ]]
-    local w=ffi.load('winhttp')
-    local function wide(s)
-        local b=ffi.new('unsigned short[?]',#s+1)
-        for i=1,#s do b[i-1]=s:byte(i) end
-        return b
-    end
-    local handles={}
-    local function track(h)
-        assert(h~=nil)
-        handles[#handles+1]=h
-        return h
-    end
-    local ok=pcall(function()
-        local live=action=='live'
-        local session=track(w.WinHttpOpen(wide('AllianceFreq/1.0'),0,nil,nil,0))
-        assert(w.WinHttpSetTimeouts(session,4000,4000,5000,live and 35000 or 6000)~=0)
-        local connection=track(w.WinHttpConnect(session,wide('leone.lol'),443,0))
-        local req=track(w.WinHttpOpenRequest(connection,wide(payload and 'POST' or 'GET'),
-            wide('/frequency/'..action),nil,nil,nil,0x00800000))
-        assert(w.WinHttpSetOption(req,88,ffi.new('unsigned long[1]',0),4)~=0) -- redirect policy NEVER
-        if live then assert(w.WinHttpSetOption(req,114,nil,0)~=0) end
-        local headers='Content-Type: application/json\r\n'
-        local len=payload and #payload or 0
-        if state.stop then return end
-        assert(w.WinHttpSendRequest(req,wide(headers),#headers,payload,len,len,0)~=0)
-        assert(w.WinHttpReceiveResponse(req,nil)~=0)
-        local code,n=ffi.new('unsigned long[1]'),ffi.new('unsigned long[1]',4)
-        assert(w.WinHttpQueryHeaders(req,0x20000013,nil,code,n,nil)~=0)
-        state.http=tonumber(code[0])
-        local buf=ffi.new('char[4096]')
-        if live then
-            if code[0]~=101 then return end
-            local socket=track(w.WinHttpWebSocketCompleteUpgrade(req,0))
-            w.WinHttpCloseHandle(table.remove(handles,3))
-            local kind=ffi.new('int[1]')
-            local partial=''
-            while not state.stop do
-                if w.WinHttpWebSocketReceive(socket,buf,4096,n,kind)~=0 then break end
-                if kind[0]~=2 and kind[0]~=3 then break end
-                partial=partial..ffi.string(buf,n[0])
-                if #partial>4096 then break end
-                if kind[0]==2 then
-                    if partial~='ping' then state.message=partial end
-                    state.seen=os.time()
-                    partial=''
-                end
-            end
-            w.WinHttpWebSocketShutdown(socket,1000,nil,0)
-        else
-            local response=''
-            repeat
-                assert(w.WinHttpReadData(req,buf,4096,n)~=0)
-                response=response..ffi.string(buf,n[0])
-                assert(#response<=8192)
-            until n[0]==0
-            state.message=response
-        end
-    end)
-    for i=#handles,1,-1 do w.WinHttpCloseHandle(handles[i]) end
-    state.finished=true
-    return ok
-end
-function T.start(action,payload)
-    local effil=require('effil')
-    local state=effil.table()
-    local thread=effil.thread(worker)(state,action,payload)
-    return {state=state,thread=thread}
-end
-function T.done(job)
-    if job.state.finished then return true end
-    local status=job.thread:status()
-    return status=='failed' or status=='completed' or status=='canceled'
-end
-function T.stop(job)
-    if job then job.state.stop=true end
-end
-return T
-
-end
-
 package.preload['src.utils.UpdateFiles'] = function()
 local ffi = require('ffi')
 local Files = {}
@@ -11312,7 +11357,7 @@ end
 
 local package_check = require('src.core.Package')
 package_check.count=310
-package_check.note="Alliance radio sync, /name, automatic /findturf and a fix for /fv GPS slots."
+package_check.note="Events vesting, easier gang edits, vacant slots skipped. Radio uses /fmotd again."
 local ready, mismatch = package_check.check({
     ["lib/dkjson.lua"] = "1f56a6971ffce3021ece3afdc06163f10bee91264d0d29cc88bbbeb43cffd2d2",
     ["lib/effil.lua"] = "5685236a73337237372226bef9740a6f7cb981998912724a0e4bd326da7e96dd",
@@ -11626,7 +11671,7 @@ local ready, mismatch = package_check.check({
     ["resource/Leone Menu/tshirt.png"] = "27393db39381a38dc1bae7d9bbeaf6d10ea1d93480162f9d3f52cb05fade7021",
 })
 if not ready then
-    package_check.recover("1.2.4", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
+    package_check.recover("1.2.5", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
     return
 end
 return require('src.main')
