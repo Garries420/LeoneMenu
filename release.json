@@ -1,5 +1,5 @@
 {
-  "version": "1.2.4",
-  "note": "Alliance radio sync, /name, automatic /findturf and a fix for /fv GPS slots.",
+  "version": "1.2.5",
+  "note": "Events vesting, easier gang edits, vacant slots skipped. Radio uses /fmotd again.",
   "runtime": 5
 }

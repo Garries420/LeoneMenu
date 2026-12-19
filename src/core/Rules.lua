@@ -86,15 +86,26 @@ function R.matches(query,players)
     return #exact>0 and exact or partial
 end
 function R.gang(text,color)
-    local plain=R.strip(text)
-    local name=plain:match('^%s*%*%s*%d+%.%s*(.-)%s*|')
-    if not name or not plain:match('|%s*Leader:') or not plain:match('|%s*Online:%s*%d+') then return nil end
+    local plain=R.trim(R.strip(text))
+    local id,name,leader,fields=plain:match('^%*%s*(%d+)%.%s*(.-)%s*|%s*Leader:%s*(.-)%s*|%s*(.+)$')
+    id=tonumber(id)
+    if not id or id<1 or name=='' or leader=='' then return end
+    local members,online=fields:match('^Members:%s*(%d+)%s*|%s*Online:%s*(%d+)$')
+    online=online or fields:match('^Online:%s*(%d+)$')
+    if not online then return end
+    local function empty(s) return s:lower()=='none' or s:lower()=='empty' end
+    if empty(name) then
+        if empty(leader) and tonumber(online)==0 and (not members or tonumber(members)==0) then
+            return {id=id,vacant=true}
+        end
+        return
+    end
     local prefix=text:match('^(.-)|') or ''
     local hex
     for tag,rest in prefix:gmatch('{(%x%x%x%x%x%x)}([^{}]*)') do
         if rest:find(name,1,true) then hex=tag end
     end
-    return {name=R.trim(name),hex=(hex or string.format('%08X',color%4294967296):sub(1,6)):upper()}
+    return {id=id,name=name,hex=(hex or string.format('%08X',color%4294967296):sub(1,6)):upper()}
 end
 local point_codes={
     ['fossil fuel company']='FFC', ['materials pickup 1']='MP1',

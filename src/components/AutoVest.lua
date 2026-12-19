@@ -10,6 +10,7 @@ local skin_feed = require('src.components.VestSkinFeed').new()
 local H = require("src.ui.Helpers")
 local Rules = require("src.core.Rules")
 local Editor = require("src.ui.AllianceEditor")
+local EventEditor = require("src.ui.EventVestEditor")
 local Colors = require("src.core.Colors")
 local MainWindow = require("src.ui.MainWindow")
 local Overlay = require("src.ui.Overlay")
@@ -24,7 +25,10 @@ local COMMAND_MODE = {
 }
 local OFFER_REPLY_SECONDS=3
 
-local VESTER_MODE = { AUTOMATIC = 0, MANUAL = 1, URL = 2 }
+local VESTER_MODE = { AUTOMATIC = 0, MANUAL = 1, URL = 2, EVENTS = 3 }
+-- Keep the existing saved URL value while displaying Events before URL.
+local mode_order={[0]=0,1,3,2}
+local mode_selection=imgui.new.int(0)
 
 local CONFIG_PATH = "config/Leone Menu/autovest.json"
 
@@ -39,6 +43,7 @@ local default_data = {
     },
     vester_mode = imgui.new.int(VESTER_MODE.AUTOMATIC),
     skin_url = '',
+    event_targets = {names={},skins={}},
     offer_if_armor_below = imgui.new.int(48),
     groups = {},
     aim = {keys={}},
@@ -110,10 +115,13 @@ local function _process_aim_request()
     sampSendChat(string.format('/guard %d 200',request.id))
 end
 
-local function matches_skin(skin)
+local function matches_target(skin,id)
     local mode=_config.vester_mode[0]
     if mode==VESTER_MODE.AUTOMATIC then return Updates.is_alliance(skin) end
     if mode==VESTER_MODE.URL then return skin_feed.skins[skin]==true end
+    if mode==VESTER_MODE.EVENTS then
+        return EventEditor.matches(_config.event_targets,skin,sampGetPlayerNickname(id))
+    end
     if mode==VESTER_MODE.MANUAL then
         for _,group in ipairs(_config.groups) do
             for _,id in ipairs(group.skins) do if id==skin then return true end end
@@ -137,7 +145,7 @@ local function _find_closest_valid_player(attempt)
         if (connected and id==local_id) or player==PLAYER_PED or not doesCharExist(player)
             or sampIsPlayerPaused(id) or isCharPlayingAnim(player,'KILL_Knife_Ped_Die') then return false end
 
-        if not matches_skin(getCharModel(player)) then return false end
+        if not matches_target(getCharModel(player),id) then return false end
 
         local health=sampGetPlayerHealth(id)
         if health<=0 then return false end
@@ -327,7 +335,7 @@ local function announce_mode()
         end
         sampAddChatMessage(line,0xFF1E3348)
     else
-        msg('Vester Mode: '..(mode==VESTER_MODE.URL and 'URL' or 'Manual'))
+        msg('Vester Mode: '..(mode==VESTER_MODE.URL and 'URL' or mode==VESTER_MODE.EVENTS and 'Events' or 'Manual'))
     end
 end
 
@@ -435,6 +443,7 @@ end
 local vest_mode_tips={
     'This will vest the alliance skins added by Garries/Garry manually. If outdated, speak to him.',
     'This allows you to edit the skins yourself. It unlocks a cogwheel that allows you to fully customize the skins you want it to vest.',
+    'This is mainly for events, it allows you to vest specific users or specific skins. I.E team deathmatch or events where you team up',
     "If you're technical enough to know what an HTML URL is, you can add your HTML skins list here and it will choose those skin IDs.",
 }
 
@@ -448,24 +457,31 @@ function AutoVest:render_ui_settings()
         imgui.SameLine(width-250)
         imgui.SegmentedControl('command_mode',{'Normal','DD'},_config.command_mode.current,imgui.ImVec2(250,0))
         imgui.Separator()
-        local mode_width=315
-        imgui.Text('Alliance skins to be vested')
-        if _config.vester_mode[0]==VESTER_MODE.MANUAL then
-            imgui.SameLine(width-mode_width-40)
+        local mode_width=math.min(420,width-44)
+        local label='Alliance skins to be vested'
+        imgui.Text(label)
+        local stacked=width-mode_width-50<imgui.CalcTextSize(label).x
+        local current=_config.vester_mode[0]
+        if current==VESTER_MODE.MANUAL or current==VESTER_MODE.EVENTS then
+            if not stacked then imgui.SameLine(width-mode_width-40) end
             if imgui.AnimButton(fa('GEAR')) then
-                Editor:show(_config.groups,function(groups)
-                    local previous=_config.groups
-                    _config.groups=groups
+                local is_event=current==VESTER_MODE.EVENTS
+                local editor=is_event and EventEditor or Editor
+                local key=is_event and 'event_targets' or 'groups'
+                editor:show(_config[key],function(value)
+                    local previous=_config[key]
+                    _config[key]=value
                     if self:save_config() then return true end
-                    _config.groups=previous
+                    _config[key]=previous
                     return false
                 end)
             end
-        end
-        imgui.SameLine(width-mode_width)
-        local previous_mode=_config.vester_mode[0]
-        imgui.SegmentedControl('alliance_mode',{'Automatic','Manual','URL'},_config.vester_mode,imgui.ImVec2(mode_width,0),vest_mode_tips)
-        if _config.vester_mode[0]~=previous_mode then self:save_config() end
+            imgui.SameLine(width-mode_width)
+        elseif not stacked then imgui.SameLine(width-mode_width) end
+        mode_selection[0]=mode_order[current] or 0
+        imgui.SegmentedControl('alliance_mode',{'Automatic','Manual','Events','URL'},mode_selection,imgui.ImVec2(mode_width,0),vest_mode_tips)
+        local selected=mode_order[mode_selection[0]]
+        if selected~=current then _config.vester_mode[0]=selected;self:save_config() end
         if _config.vester_mode[0]==VESTER_MODE.URL then
             local url,changed=H.input('##vest_skin_url',_config.skin_url,'HTML url here...',imgui.GetContentRegionAvail().x,2048)
             if changed then
@@ -488,5 +504,6 @@ function AutoVest:render_ui_settings()
     require('src.components.AcceptVest'):render_ui_settings()
     H.position({_config.overlay,require('src.components.AcceptVest'):get_overlay_config()},'vesting')
     Editor:render()
+    EventEditor:render()
 end
 return AutoVest

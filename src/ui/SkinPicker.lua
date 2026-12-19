@@ -12,6 +12,14 @@ function S:toggle(id)
         for i,n in ipairs(self.ids)do if n==id then table.remove(self.ids,i);break end end
     else self.selected[id]=true;self.ids[#self.ids+1]=id end
 end
+function S:texture(id)
+    if self.textures[id]==nil then
+        local folder=(id==1 or id==2) and 'skin-overrides/' or 'skins/'
+        local ok,tex=pcall(imgui.CreateTextureFromFile,getWorkingDirectory()..'/resource/Leone Menu/'..folder..id..'.png')
+        self.textures[id]=ok and tex or false
+    end
+    return self.textures[id]
+end
 function S:render()
     if not self.open then return end
     if not imgui.IsPopupOpen('Skin images')then imgui.OpenPopup('Skin images')end
@@ -30,11 +38,7 @@ function S:render()
                 if self.query=='' or tostring(s.id):find(self.query,1,true)then
                     imgui.TableNextColumn();imgui.PushID(s.id)
                     local visible=imgui.IsRectVisible(imgui.ImVec2(s.width,s.height))
-                    if self.textures[s.id]==nil and visible then
-                        local folder=(s.id==1 or s.id==2)and 'skin-overrides/' or 'skins/'
-                        local ok,tex=pcall(imgui.CreateTextureFromFile,getWorkingDirectory()..'/resource/Leone Menu/'..folder..s.id..'.png')
-                        self.textures[s.id]=ok and tex or false
-                    end
+                    if visible then self:texture(s.id) end
                     local origin=imgui.GetCursorScreenPos()
                     local size=imgui.ImVec2(s.width,s.height)
                     local finish=imgui.ImVec2(origin.x+size.x,origin.y+size.y)
