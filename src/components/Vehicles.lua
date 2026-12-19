@@ -218,12 +218,19 @@ function V:register()
     shared.event_handler:register('SHOW_DIALOG',function(id,style,title,b1,b2,text)
         visible_storage=nil
         if not (style==2 or style==4 or style==5)then return false end
-        title=R.strip(title)
+        title=R.trim(R.strip(title))
         if pending and pending.kind=='find' and title=='Vehicle GPS Tracking' then return {id,style,text}end
         if title:match('^Vehicle storage %(empty slots available: %d+%)$')then return {id,style,text,true}end
         return false
     end,function(id,style,text,is_storage)
         local p=pending
+        -- /trackcar uses listitem directly. Storage parsing can mistake a leading
+        -- blank line for slot 1. Let the server decide if this GPS slot is trackable.
+        if p and p.kind=='find' and not is_storage then
+            pending=nil
+            sampSendDialogResponse(id,1,p.slot-1,'')
+            return false
+        end
         local rows=V.rows(text,style)
         if p and p.kind=='cache' then
             stop(nil,id,0)
@@ -238,8 +245,8 @@ function V:register()
         end
         local row=rows[p.slot];local index=p.slot-1
         if not row or row=='' or row:lower()=='empty' then stop('That vehicle slot is empty or unavailable.',id,index);return false end
-        if p.kind=='find' or p.kind=='toggle' then
-            if p.kind=='toggle' then track_change(rows,p.slot) end
+        if p.kind=='toggle' then
+            track_change(rows,p.slot)
             pending=nil;sampSendDialogResponse(id,1,index,'');return false
         end
         local name,status=storage_row(row)

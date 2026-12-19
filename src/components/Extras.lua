@@ -104,7 +104,11 @@ function E:get_config() return cfg end
 function E:save_config() return Config.save(file,cfg) end
 function E:render_frisk(width) H.bind('Aim and frisk a player','aim_frisk',cfg.frisk,width) end
 function E:render_repair(width) H.bind('Offer $1 repair to nearest driver or passenger','repair_nearest',cfg.repair,width) end
-function E:render_radio(width) H.toggle('Checks /fmotd for alliance frequency and changes freq','auto_freq',cfg.auto_freq,width,'Listens for /fmotd in chat to read the freq and auto swaps to the newest one, it does an automatic silent check every 5 minutes also') end
+function E:render_radio(width)
+    H.toggle('Sync alliance frequency - leone.lol first, then /fmotd','auto_freq',cfg.auto_freq,width,
+        'The alliance radio updates automatically when a leader changes it.\nUntil the feed is available, the menu uses the Family MOTD.')
+    if cfg.auto_freq[0] then imgui.Text('Frequency feed: '..require('src.components.RadioFeed').status) end
+end
 function E:render_random()
     imgui.DrawChild('Random',function(width)
         imgui.Text('Parachute')
@@ -119,7 +123,9 @@ function E:render_random()
         imgui.Text('Shortcuts');imgui.Text('Sign check - /si')
         imgui.Text('Change insurance location - /ins')
         imgui.Text('Guard nearby players quickly (guardnear) - /v')
+        imgui.Text('Locate next or currently ongoing turf - /findturf')
         imgui.Text('Quickly reconnect to the server - /recon')
+        imgui.Text('Quickly reconnect to the server with a different name - /name <name>')
     end)
 end
 function E:render_vehicles()

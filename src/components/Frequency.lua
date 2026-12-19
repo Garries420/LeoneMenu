@@ -1,11 +1,13 @@
 -- One /stats read on the first manual enable, then compare MOTDs with the last confirmed radio frequency.
 local R=require('src.core.Rules')
 local shared=require('src.shared')
+local Feed=require('src.components.RadioFeed')
 local F={}
 local cfg,save
 local s
 local LOGIN_SCANS={{delay=3000,rows=15},{delay=6000,rows=20}}
 local function reset_session()
+    Feed.reset()
     local first_read_pending=s and s.first_read_pending
     -- Only a radio confirmation or /stats writes this cache, never a request.
     s={enabled=cfg.auto_freq[0],first_read_pending=first_read_pending,
@@ -26,6 +28,7 @@ local function request_motd()
 end
 local function observe_motd(freq,now)
     s.login_attempt=nil
+    if s.alliance then return end
     s.desired=freq;s.desired_at=now;s.need_apply=true
     if cfg.auto_freq[0] then s.next_motd=now+300 end
 end
@@ -113,6 +116,8 @@ function F:tick()
             elseif not s.desired_at or now-s.desired_at>300 then s.next_motd=now end
             s.need_apply=true
         else
+            Feed.reset()
+            if s.alliance then s.desired=nil;s.desired_at=nil;s.alliance=nil end
             s.first_read_pending=false;s.stats_until=0;s.stats_capture_until=0
             s.motd_until=0;s.pending=nil;s.need_apply=false
             s.login_attempt=nil
@@ -128,9 +133,17 @@ function F:tick()
     end
     if s.pending and now>s.set_until then s.pending=nil end
     if not ready() then return end
+    local rev,freq,waiting=Feed.poll(now)
+    if freq and rev>= (tonumber(cfg.alliance_revision) or 0) and (not s.alliance or rev>s.alliance) then
+        s.alliance=rev
+        s.desired=freq;s.desired_at=now;s.need_apply=true
+        s.login_attempt=nil
+        if cfg.alliance_revision~=rev then cfg.alliance_revision=rev;save() end
+    end
     if s.first_read_pending then s.first_read_pending=false;first_read();return end
+    if waiting then return end
     if s.stats_until>0 then return end
-    if now>=s.next_motd then request_motd()end
+    if not s.alliance and now>=s.next_motd then request_motd()end
     if s.need_apply and s.desired~=nil then
         s.need_apply=false
         if s.current~=s.desired and s.pending~=s.desired then
@@ -143,6 +156,9 @@ function F:register(settings,on_save)
     cfg=settings;save=on_save
     reset_session()
     self.initialized=false
+    if addEventHandler then
+        addEventHandler('onScriptTerminate',function(script) if script==thisScript() then Feed.reset() end end)
+    end
     shared.event_handler:register('SERVER_CONNECTED',function()return true end,reset_session)
     shared.event_handler:register('SHOW_DIALOG',function(id,style,title,button)
         return (style==2 or style==3) and R.trim(R.strip(title)):lower()=='login' and R.trim(R.strip(button)):lower()=='login'

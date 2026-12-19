@@ -1,5 +1,5 @@
 {
-  "version": "1.2.3",
-  "note": "Point tags, capture availability, 14s mute retries and saved radio frequency.",
+  "version": "1.2.4",
+  "note": "Alliance radio sync, /name, automatic /findturf and a fix for /fv GPS slots.",
   "runtime": 5
 }

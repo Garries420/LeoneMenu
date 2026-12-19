@@ -424,10 +424,10 @@ local function _register_commands()
     )
 
     sampRegisterChatCommand(
-        "nick",
+        "name",
         function(args)
             if args == "" then
-                return msg('Usage: /nick <name>')
+                return msg('Usage: /name <name>')
             end
 
             if not Player:is_valid_samp_name(args) then

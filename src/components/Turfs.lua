@@ -348,27 +348,34 @@ local function _register_commands()
         end
     )
 
-    sampRegisterChatCommand(
-        "findturf",
-        function(args)
-            if args == "" then
-                return msg("Usage: /findturf <turf name>")
+    sampRegisterChatCommand("findturf", function(args)
+        local active = _active_turf_war
+        local name = not active.refresh_timer:is_paused() and active.name or Turfs:get_next_turf()
+        local query = Rules.trim(args or ""):lower()
+        -- Keep the previous named lookup for players who use it.
+        if query ~= "" then
+            name = nil
+            for key in pairs(_turfs) do
+                if key:lower() == query then name = key; break end
+                if key:lower():find(query, 1, true) and (not name or key < name) then name = key end
             end
-
-            local lower_name = args:lower()
-            for name, turf in pairs(_turfs) do
-                if name:lower():find(lower_name, 1, true) then
-                    local center_x = (turf.min_x + turf.max_x) / 2
-                    local center_y = (turf.min_y + turf.max_y) / 2
-                    placeWaypoint(center_x, center_y, 5)
-                    msg(string.format("Waypoint placed to the center of turf %s.", name))
-                    return
-                end
-            end
-
-            msg(string.format("Turf '{BE60F7}%s{FFFFFF}' not found.", args))
         end
-    )
+        local turf = _turfs[name]
+        if not turf then
+            if query ~= "" then return msg("Turf not found.") end
+            return msg("No current or upcoming turf information yet.")
+        end
+        placeWaypoint((turf.min_x + turf.max_x) / 2, (turf.min_y + turf.max_y) / 2, 5)
+        local status
+        if name == active.name and not active.refresh_timer:is_paused() then
+            status = "Being captured by " .. Rules.strip(active.captured_by)
+        elseif turf.hours > 0 then
+            status = "Available in " .. Rules.capture_time(turf.hours)
+        elseif turf.known then
+            status = "Currently available"
+        end
+        msg("Waypoint placed at " .. name .. (status and " | " .. status or "") .. ".")
+    end)
 end
 
 function Turfs:get_active_turf()
@@ -406,19 +413,30 @@ function Turfs:register()
     -- Automatic captures require a fresh opt-in after each script load.
     _config.auto_capture[0] = false
 
+    local last_hint = {}
     shared.event_handler:register("SERVER_CONNECTED", function() return true end, function()
+        last_hint = {}
         _end_turf_war()
         for _, row in pairs(_turfs) do
             row.owner, row.hours, row.known = "{2641FE}Neutral", 0, nil
         end
     end)
-    -- Availability is visible even when automatic capture is disabled.
+    -- Queue the tip one frame later so the original server line appears above it.
     shared.event_handler:register("SERVER_MESSAGE", function(color, text)
         if color ~= Colors.YELLOW then return false end
-        local name = Rules.strip(text):match("^(.-) has become available for capture%.$")
-        if name and _turfs[name] then return { name } end
-    end, function(name)
-        _turfs[name].known, _turfs[name].hours = true, 0
+        local plain = Rules.strip(text)
+        local name = plain:match("^(.-) has become available for capture%.$")
+        local attempt = plain:match("^.- is attempting to take control of (.-) for .- %(%d+ minutes? remaining%)%.$")
+        if _turfs[name or attempt] then return { name or attempt, name ~= nil } end
+    end, function(name, available)
+        if available then _turfs[name].known, _turfs[name].hours = true, 0 end
+        local now = os.clock()
+        if last_hint[name] and now - last_hint[name] < 5 then return end
+        last_hint[name] = now
+        lua_thread.create(function()
+            wait(0)
+            if last_hint[name] == now then msg("Use /findturf to locate the turf") end
+        end)
     end)
     _register_event_handlers()
     _register_commands()
