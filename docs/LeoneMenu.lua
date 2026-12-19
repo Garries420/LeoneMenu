@@ -1623,7 +1623,11 @@ function E:get_config() return cfg end
 function E:save_config() return Config.save(file,cfg) end
 function E:render_frisk(width) H.bind('Aim and frisk a player','aim_frisk',cfg.frisk,width) end
 function E:render_repair(width) H.bind('Offer $1 repair to nearest driver or passenger','repair_nearest',cfg.repair,width) end
-function E:render_radio(width) H.toggle('Checks /fmotd for alliance frequency and changes freq','auto_freq',cfg.auto_freq,width,'Listens for /fmotd in chat to read the freq and auto swaps to the newest one, it does an automatic silent check every 5 minutes also') end
+function E:render_radio(width)
+    H.toggle('Sync alliance frequency - leone.lol first, then /fmotd','auto_freq',cfg.auto_freq,width,
+        'The alliance radio updates automatically when a leader changes it.\nUntil the feed is available, the menu uses the Family MOTD.')
+    if cfg.auto_freq[0] then imgui.Text('Frequency feed: '..require('src.components.RadioFeed').status) end
+end
 function E:render_random()
     imgui.DrawChild('Random',function(width)
         imgui.Text('Parachute')
@@ -1638,7 +1642,9 @@ function E:render_random()
         imgui.Text('Shortcuts');imgui.Text('Sign check - /si')
         imgui.Text('Change insurance location - /ins')
         imgui.Text('Guard nearby players quickly (guardnear) - /v')
+        imgui.Text('Locate next or currently ongoing turf - /findturf')
         imgui.Text('Quickly reconnect to the server - /recon')
+        imgui.Text('Quickly reconnect to the server with a different name - /name <name>')
     end)
 end
 function E:render_vehicles()
@@ -1902,11 +1908,13 @@ package.preload['src.components.Frequency'] = function()
 -- One /stats read on the first manual enable, then compare MOTDs with the last confirmed radio frequency.
 local R=require('src.core.Rules')
 local shared=require('src.shared')
+local Feed=require('src.components.RadioFeed')
 local F={}
 local cfg,save
 local s
 local LOGIN_SCANS={{delay=3000,rows=15},{delay=6000,rows=20}}
 local function reset_session()
+    Feed.reset()
     local first_read_pending=s and s.first_read_pending
     -- Only a radio confirmation or /stats writes this cache, never a request.
     s={enabled=cfg.auto_freq[0],first_read_pending=first_read_pending,
@@ -1927,6 +1935,7 @@ local function request_motd()
 end
 local function observe_motd(freq,now)
     s.login_attempt=nil
+    if s.alliance then return end
     s.desired=freq;s.desired_at=now;s.need_apply=true
     if cfg.auto_freq[0] then s.next_motd=now+300 end
 end
@@ -2014,6 +2023,8 @@ function F:tick()
             elseif not s.desired_at or now-s.desired_at>300 then s.next_motd=now end
             s.need_apply=true
         else
+            Feed.reset()
+            if s.alliance then s.desired=nil;s.desired_at=nil;s.alliance=nil end
             s.first_read_pending=false;s.stats_until=0;s.stats_capture_until=0
             s.motd_until=0;s.pending=nil;s.need_apply=false
             s.login_attempt=nil
@@ -2029,9 +2040,17 @@ function F:tick()
     end
     if s.pending and now>s.set_until then s.pending=nil end
     if not ready() then return end
+    local rev,freq,waiting=Feed.poll(now)
+    if freq and rev>= (tonumber(cfg.alliance_revision) or 0) and (not s.alliance or rev>s.alliance) then
+        s.alliance=rev
+        s.desired=freq;s.desired_at=now;s.need_apply=true
+        s.login_attempt=nil
+        if cfg.alliance_revision~=rev then cfg.alliance_revision=rev;save() end
+    end
     if s.first_read_pending then s.first_read_pending=false;first_read();return end
+    if waiting then return end
     if s.stats_until>0 then return end
-    if now>=s.next_motd then request_motd()end
+    if not s.alliance and now>=s.next_motd then request_motd()end
     if s.need_apply and s.desired~=nil then
         s.need_apply=false
         if s.current~=s.desired and s.pending~=s.desired then
@@ -2044,6 +2063,9 @@ function F:register(settings,on_save)
     cfg=settings;save=on_save
     reset_session()
     self.initialized=false
+    if addEventHandler then
+        addEventHandler('onScriptTerminate',function(script) if script==thisScript() then Feed.reset() end end)
+    end
     shared.event_handler:register('SERVER_CONNECTED',function()return true end,reset_session)
     shared.event_handler:register('SHOW_DIALOG',function(id,style,title,button)
         return (style==2 or style==3) and R.trim(R.strip(title)):lower()=='login' and R.trim(R.strip(button)):lower()=='login'
@@ -3048,10 +3070,10 @@ local function _register_commands()
     )
 
     sampRegisterChatCommand(
-        "nick",
+        "name",
         function(args)
             if args == "" then
-                return msg('Usage: /nick <name>')
+                return msg('Usage: /name <name>')
             end
 
             if not Player:is_valid_samp_name(args) then
@@ -4091,6 +4113,71 @@ return Points
 
 end
 
+package.preload['src.components.RadioFeed'] = function()
+local Transport=require('src.utils.RadioTransport')
+local Feed={status='Off'}
+local job,started,waitUntil,retry,backoff,lastMessage
+local function close()
+    Transport.stop(job)
+    job=nil;lastMessage=nil
+end
+function Feed.reset()
+    close()
+    started,waitUntil,retry,backoff=nil,nil,0,3
+    Feed.status='Off'
+end
+local function parse(text)
+    local data=require('dkjson').decode(text)
+    if type(data)~='table' or type(data.revision)~='number' or data.revision%1~=0 or data.revision<0 then return end
+    if data.revision==0 then return 0 end
+    local f=data.frequency
+    if type(f)=='string' and #f<=15 and f:match('^%-?%d+$') then return data.revision,tonumber(f) end
+end
+-- First snapshot has priority over the login MOTD. A heartbeat never issues a command.
+function Feed.poll(now)
+    if not sampGetCurrentServerName then return end
+    if job then
+        local state=job.state
+        if state.message and lastMessage~=state.message then
+            lastMessage=state.message
+            local rev,freq=parse(lastMessage)
+            if rev then
+                waitUntil=nil;backoff=3
+                Feed.status=rev==0 and 'Waiting for first change' or 'Live'
+                return rev,freq
+            end
+        end
+        local stale=state.seen and os.time()-state.seen>45 or not state.seen and now-started>12
+        if stale or Transport.done(job) then
+            close()
+            retry=now+backoff+math.random(0,3)
+            backoff=math.min(backoff*2,120)
+            waitUntil=nil
+            Feed.status='Reconnecting'
+        end
+    elseif now>=retry then
+        if not Transport.horizon() then
+            Feed.status='Outside Horizon Roleplay'
+            retry=now+15
+            return
+        end
+        local ok,result=pcall(Transport.start,'live')
+        if ok then
+            job=result
+            if not started then waitUntil=now+5 end
+            started=now
+            Feed.status='Connecting'
+        else
+            retry=now+60;Feed.status='Connection unavailable'
+        end
+    end
+    return nil,nil,waitUntil and now<waitUntil
+end
+Feed.reset()
+return Feed
+
+end
+
 package.preload['src.components.Regroup'] = function()
 local imgui=require('upmimgui')
 local R=require('src.core.Rules')
@@ -4683,27 +4770,34 @@ local function _register_commands()
         end
     )
 
-    sampRegisterChatCommand(
-        "findturf",
-        function(args)
-            if args == "" then
-                return msg("Usage: /findturf <turf name>")
+    sampRegisterChatCommand("findturf", function(args)
+        local active = _active_turf_war
+        local name = not active.refresh_timer:is_paused() and active.name or Turfs:get_next_turf()
+        local query = Rules.trim(args or ""):lower()
+        -- Keep the previous named lookup for players who use it.
+        if query ~= "" then
+            name = nil
+            for key in pairs(_turfs) do
+                if key:lower() == query then name = key; break end
+                if key:lower():find(query, 1, true) and (not name or key < name) then name = key end
             end
-
-            local lower_name = args:lower()
-            for name, turf in pairs(_turfs) do
-                if name:lower():find(lower_name, 1, true) then
-                    local center_x = (turf.min_x + turf.max_x) / 2
-                    local center_y = (turf.min_y + turf.max_y) / 2
-                    placeWaypoint(center_x, center_y, 5)
-                    msg(string.format("Waypoint placed to the center of turf %s.", name))
-                    return
-                end
-            end
-
-            msg(string.format("Turf '{BE60F7}%s{FFFFFF}' not found.", args))
         end
-    )
+        local turf = _turfs[name]
+        if not turf then
+            if query ~= "" then return msg("Turf not found.") end
+            return msg("No current or upcoming turf information yet.")
+        end
+        placeWaypoint((turf.min_x + turf.max_x) / 2, (turf.min_y + turf.max_y) / 2, 5)
+        local status
+        if name == active.name and not active.refresh_timer:is_paused() then
+            status = "Being captured by " .. Rules.strip(active.captured_by)
+        elseif turf.hours > 0 then
+            status = "Available in " .. Rules.capture_time(turf.hours)
+        elseif turf.known then
+            status = "Currently available"
+        end
+        msg("Waypoint placed at " .. name .. (status and " | " .. status or "") .. ".")
+    end)
 end
 
 function Turfs:get_active_turf()
@@ -4741,19 +4835,30 @@ function Turfs:register()
     -- Automatic captures require a fresh opt-in after each script load.
     _config.auto_capture[0] = false
 
+    local last_hint = {}
     shared.event_handler:register("SERVER_CONNECTED", function() return true end, function()
+        last_hint = {}
         _end_turf_war()
         for _, row in pairs(_turfs) do
             row.owner, row.hours, row.known = "{2641FE}Neutral", 0, nil
         end
     end)
-    -- Availability is visible even when automatic capture is disabled.
+    -- Queue the tip one frame later so the original server line appears above it.
     shared.event_handler:register("SERVER_MESSAGE", function(color, text)
         if color ~= Colors.YELLOW then return false end
-        local name = Rules.strip(text):match("^(.-) has become available for capture%.$")
-        if name and _turfs[name] then return { name } end
-    end, function(name)
-        _turfs[name].known, _turfs[name].hours = true, 0
+        local plain = Rules.strip(text)
+        local name = plain:match("^(.-) has become available for capture%.$")
+        local attempt = plain:match("^.- is attempting to take control of (.-) for .- %(%d+ minutes? remaining%)%.$")
+        if _turfs[name or attempt] then return { name or attempt, name ~= nil } end
+    end, function(name, available)
+        if available then _turfs[name].known, _turfs[name].hours = true, 0 end
+        local now = os.clock()
+        if last_hint[name] and now - last_hint[name] < 5 then return end
+        last_hint[name] = now
+        lua_thread.create(function()
+            wait(0)
+            if last_hint[name] == now then msg("Use /findturf to locate the turf") end
+        end)
     end)
     _register_event_handlers()
     _register_commands()
@@ -5040,12 +5145,19 @@ function V:register()
     shared.event_handler:register('SHOW_DIALOG',function(id,style,title,b1,b2,text)
         visible_storage=nil
         if not (style==2 or style==4 or style==5)then return false end
-        title=R.strip(title)
+        title=R.trim(R.strip(title))
         if pending and pending.kind=='find' and title=='Vehicle GPS Tracking' then return {id,style,text}end
         if title:match('^Vehicle storage %(empty slots available: %d+%)$')then return {id,style,text,true}end
         return false
     end,function(id,style,text,is_storage)
         local p=pending
+        -- /trackcar uses listitem directly. Storage parsing can mistake a leading
+        -- blank line for slot 1. Let the server decide if this GPS slot is trackable.
+        if p and p.kind=='find' and not is_storage then
+            pending=nil
+            sampSendDialogResponse(id,1,p.slot-1,'')
+            return false
+        end
         local rows=V.rows(text,style)
         if p and p.kind=='cache' then
             stop(nil,id,0)
@@ -5060,8 +5172,8 @@ function V:register()
         end
         local row=rows[p.slot];local index=p.slot-1
         if not row or row=='' or row:lower()=='empty' then stop('That vehicle slot is empty or unavailable.',id,index);return false end
-        if p.kind=='find' or p.kind=='toggle' then
-            if p.kind=='toggle' then track_change(rows,p.slot) end
+        if p.kind=='toggle' then
+            track_change(rows,p.slot)
             pending=nil;sampSendDialogResponse(id,1,index,'');return false
         end
         local name,status=storage_row(row)
@@ -6944,7 +7056,7 @@ local R=require('src.core.Rules')
 local default_roster=require('src.core.AllianceRoster')
 local Http=require('src.utils.AsyncHttpRequest')
 local json=require('dkjson')
-local U={version='1.2.3',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
+local U={version='1.2.4',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
 local base='https://garries420.github.io/LeoneMenu/'
 local skin_base='https://leone.lol/'
 local menu_url=base..'LeoneMenu.lua'
@@ -7206,7 +7318,7 @@ package.preload['src.main'] = function()
 __luapack_timestamp = __luapack_timestamp
 
 script_name("Leone Menu")
-script_version("1.2.3")
+script_version("1.2.4")
 script_authors("Kev", "Futurestunt", "Garry")
 
 local bit = require("bit")
@@ -9137,7 +9249,7 @@ local sections={
         'Automatically stop accepting vest offers upon point completion','Show offered-by overlay'},
     {'auto_vest','Position##vesting','Vest overlay position and scroll wheel size','Overlay Style - Stacked and Vertical','Reset size of vest overlays'},
     {'backup','Backup','Show active backup requests','Gang backup keybind','All custom locations','Mention wanted level'},
-    {'backup','Portable Radio','Show frequency in chat messages','Checks /fmotd for alliance frequency and changes freq'},
+    {'backup','Portable Radio','Show frequency in chat messages','Sync alliance frequency - leone.lol first, then /fmotd'},
     {'backup','Position & Appearance##backup','Backup overlay position','Draw a background','Draw a border'},
     {'backup','Style Properties##backup','Font size','Padding','Border Thickness','Rounding'},
     {'blackmarket','Blackmarket','Select mode - /bms','Purchase keybind','Current Mode','Purchase gap (ms)','Mute fountains in Maximus Club',
@@ -9156,7 +9268,8 @@ local sections={
     {'miscellaneous','Lawyering','Auto Lawyer - /al','Auto Lawyer nearest wanted','Auto Free - /afree','Auto Free nearest prisoner',
         'Cooldown on /afree and /al','Lawyer cooldown overlay position and scroll wheel size','Reset size of lawyer cooldown overlay'},
     {'miscellaneous','Random',"Skips over parachute but it reappears once you're falling - /skippara",'Anti Spam','Sign check - /si','Change insurance location - /ins',
-        'Guard nearby players quickly (guardnear) - /v','Quickly reconnect to the server - /recon'},
+        'Guard nearby players quickly (guardnear) - /v','Locate next or currently ongoing turf - /findturf','Quickly reconnect to the server - /recon',
+        'Quickly reconnect to the server with a different name - /name <name>'},
     {'miscellaneous','Vehicles','Vehicle storage and typed slot preview - /vst /fv /vtow','Spawn/Despawn vehicle - /vst',
         'Find Vehicle - /fv','Tow vehicle - /vtow'},
     {'miscellaneous','Paycheck Weapons','Automatically drop bad weapons on paycheck','Configure which weapon gifts to drop - /dropgun'},
@@ -10633,6 +10746,113 @@ return Player
 
 end
 
+package.preload['src.utils.RadioTransport'] = function()
+-- Public read-only live feed. Never follow redirects.
+local T={}
+function T.horizon()
+    if not sampGetCurrentServerName then return true end
+    local name=(sampGetCurrentServerName() or ''):lower()
+    return name:find('horizon roleplay',1,true)~=nil or name:find('hzgaming.net',1,true)~=nil
+end
+
+-- Keep all blocking Windows calls off MoonLoader's render thread.
+local function worker(state,action,payload)
+    local ffi=require('ffi')
+    ffi.cdef[[
+        void* __stdcall WinHttpOpen(const unsigned short*,unsigned long,const unsigned short*,const unsigned short*,unsigned long);
+        void* __stdcall WinHttpConnect(void*,const unsigned short*,unsigned short,unsigned long);
+        void* __stdcall WinHttpOpenRequest(void*,const unsigned short*,const unsigned short*,const unsigned short*,const unsigned short*,const unsigned short**,unsigned long);
+        int __stdcall WinHttpSetTimeouts(void*,int,int,int,int);
+        int __stdcall WinHttpSetOption(void*,unsigned long,void*,unsigned long);
+        int __stdcall WinHttpSendRequest(void*,const unsigned short*,unsigned long,const char*,unsigned long,unsigned long,uintptr_t);
+        int __stdcall WinHttpReceiveResponse(void*,void*);
+        int __stdcall WinHttpQueryHeaders(void*,unsigned long,const unsigned short*,void*,unsigned long*,unsigned long*);
+        int __stdcall WinHttpReadData(void*,void*,unsigned long,unsigned long*);
+        int __stdcall WinHttpCloseHandle(void*);
+        void* __stdcall WinHttpWebSocketCompleteUpgrade(void*,uintptr_t);
+        unsigned long __stdcall WinHttpWebSocketReceive(void*,void*,unsigned long,unsigned long*,int*);
+        unsigned long __stdcall WinHttpWebSocketShutdown(void*,unsigned short,void*,unsigned long);
+    ]]
+    local w=ffi.load('winhttp')
+    local function wide(s)
+        local b=ffi.new('unsigned short[?]',#s+1)
+        for i=1,#s do b[i-1]=s:byte(i) end
+        return b
+    end
+    local handles={}
+    local function track(h)
+        assert(h~=nil)
+        handles[#handles+1]=h
+        return h
+    end
+    local ok=pcall(function()
+        local live=action=='live'
+        local session=track(w.WinHttpOpen(wide('AllianceFreq/1.0'),0,nil,nil,0))
+        assert(w.WinHttpSetTimeouts(session,4000,4000,5000,live and 35000 or 6000)~=0)
+        local connection=track(w.WinHttpConnect(session,wide('leone.lol'),443,0))
+        local req=track(w.WinHttpOpenRequest(connection,wide(payload and 'POST' or 'GET'),
+            wide('/frequency/'..action),nil,nil,nil,0x00800000))
+        assert(w.WinHttpSetOption(req,88,ffi.new('unsigned long[1]',0),4)~=0) -- redirect policy NEVER
+        if live then assert(w.WinHttpSetOption(req,114,nil,0)~=0) end
+        local headers='Content-Type: application/json\r\n'
+        local len=payload and #payload or 0
+        if state.stop then return end
+        assert(w.WinHttpSendRequest(req,wide(headers),#headers,payload,len,len,0)~=0)
+        assert(w.WinHttpReceiveResponse(req,nil)~=0)
+        local code,n=ffi.new('unsigned long[1]'),ffi.new('unsigned long[1]',4)
+        assert(w.WinHttpQueryHeaders(req,0x20000013,nil,code,n,nil)~=0)
+        state.http=tonumber(code[0])
+        local buf=ffi.new('char[4096]')
+        if live then
+            if code[0]~=101 then return end
+            local socket=track(w.WinHttpWebSocketCompleteUpgrade(req,0))
+            w.WinHttpCloseHandle(table.remove(handles,3))
+            local kind=ffi.new('int[1]')
+            local partial=''
+            while not state.stop do
+                if w.WinHttpWebSocketReceive(socket,buf,4096,n,kind)~=0 then break end
+                if kind[0]~=2 and kind[0]~=3 then break end
+                partial=partial..ffi.string(buf,n[0])
+                if #partial>4096 then break end
+                if kind[0]==2 then
+                    if partial~='ping' then state.message=partial end
+                    state.seen=os.time()
+                    partial=''
+                end
+            end
+            w.WinHttpWebSocketShutdown(socket,1000,nil,0)
+        else
+            local response=''
+            repeat
+                assert(w.WinHttpReadData(req,buf,4096,n)~=0)
+                response=response..ffi.string(buf,n[0])
+                assert(#response<=8192)
+            until n[0]==0
+            state.message=response
+        end
+    end)
+    for i=#handles,1,-1 do w.WinHttpCloseHandle(handles[i]) end
+    state.finished=true
+    return ok
+end
+function T.start(action,payload)
+    local effil=require('effil')
+    local state=effil.table()
+    local thread=effil.thread(worker)(state,action,payload)
+    return {state=state,thread=thread}
+end
+function T.done(job)
+    if job.state.finished then return true end
+    local status=job.thread:status()
+    return status=='failed' or status=='completed' or status=='canceled'
+end
+function T.stop(job)
+    if job then job.state.stop=true end
+end
+return T
+
+end
+
 package.preload['src.utils.UpdateFiles'] = function()
 local ffi = require('ffi')
 local Files = {}
@@ -11092,7 +11312,7 @@ end
 
 local package_check = require('src.core.Package')
 package_check.count=310
-package_check.note="Point tags, capture availability, 14s mute retries and saved radio frequency."
+package_check.note="Alliance radio sync, /name, automatic /findturf and a fix for /fv GPS slots."
 local ready, mismatch = package_check.check({
     ["lib/dkjson.lua"] = "1f56a6971ffce3021ece3afdc06163f10bee91264d0d29cc88bbbeb43cffd2d2",
     ["lib/effil.lua"] = "5685236a73337237372226bef9740a6f7cb981998912724a0e4bd326da7e96dd",
@@ -11406,7 +11626,7 @@ local ready, mismatch = package_check.check({
     ["resource/Leone Menu/tshirt.png"] = "27393db39381a38dc1bae7d9bbeaf6d10ea1d93480162f9d3f52cb05fade7021",
 })
 if not ready then
-    package_check.recover("1.2.3", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
+    package_check.recover("1.2.4", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
     return
 end
 return require('src.main')

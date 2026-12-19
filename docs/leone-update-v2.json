@@ -1,9 +1,9 @@
 {
-  "version": "1.2.3",
+  "version": "1.2.4",
   "runtime": 5,
   "package": "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08",
   "files": 310,
-  "note": "Point tags, capture availability, 14s mute retries and saved radio frequency.",
+  "note": "Alliance radio sync, /name, automatic /findturf and a fix for /fv GPS slots.",
   "url": "https://garries420.github.io/LeoneMenu/LeoneMenu.lua",
-  "sha256": "ce60840bf7a1fe33abb850efc013f433a2cb45808ac9d2d8f9f02e1da9b2544d"
+  "sha256": "66728aae5952dcbfbee82ee91eec2b7eefe24422c965b363cc3cfa0fffd5a58a"
 }
