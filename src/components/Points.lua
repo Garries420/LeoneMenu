@@ -130,16 +130,6 @@ local function _register_event_handlers()
     )
 
     shared.event_handler:register(
-        "SERVER_MESSAGE",
-        function(color, text)
-            return color == Colors.NEWS and text:match("^Welcome to Horizon Roleplay, .-%.$")
-        end,
-        function()
-            samp_send_hidden_command("points")
-        end
-    )
-
-    shared.event_handler:register(
         "SHOW_DIALOG",
         function(id, style, title, button1, button2, text)
             if title == "{FFA500}Horizon Roleplay Points" then

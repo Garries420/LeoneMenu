@@ -107,7 +107,7 @@ end
 local function read_turfs(id,page,total,text)
     -- Parse each row separately. Color tags around the labels and values
     -- vary, and a damaged row must not borrow hours from the following row.
-    local found,available=false,false
+    local found,available=0,false
     for line in text:gmatch('[^\r\n]+') do
         local row=Rules.strip(line):gsub('%s+',' ')
         local name,owner,hours=row:match('Name:%s*([^|]-)%s*|%s*Owner:%s*([^|]-)%s*|%s*Captured By:[^|]*|%s*Hours:%s*(%d+)')
@@ -115,12 +115,12 @@ local function read_turfs(id,page,total,text)
         if turf and owner~='' then
             turf.owner=owner=='Neutral' and '{2641FE}Neutral' or owner
             turf.hours,turf.known=tonumber(hours),true
-            found=true
+            found=found+1
             if turf.hours==0 then available=true end
         end
     end
     local manual=is_command_self_sent('turfs')
-    if require('src.core.CaptureRequests').turf_page(page,total,found,manual) then
+    if require('src.core.CaptureRequests').turf_page(page,total,found>0,manual) then
         sampSendDialogResponse(id,1,1,'')
     end
     if available and _active_turf_war.refresh_timer:is_paused() then
@@ -146,16 +146,6 @@ local function _start_turf_war(name, captured_by, time_left)
 end
 
 local function _register_event_handlers()
-
-    shared.event_handler:register(
-        "SERVER_MESSAGE",
-        function(color, text)
-            return color == Colors.NEWS and text:match("^Welcome to Horizon Roleplay, .-%.$")
-        end,
-        function()
-            samp_send_hidden_command("turfs")
-        end
-    )
 
     shared.event_handler:register(
         "SHOW_DIALOG",

@@ -3,7 +3,7 @@
 __luapack_timestamp = __luapack_timestamp
 
 script_name("Leone Menu")
-script_version("1.2.6")
+script_version("1.2.7")
 script_authors("Kev", "Futurestunt", "Garry")
 
 local bit = require("bit")
@@ -56,7 +56,9 @@ local _commands_state = {
 local loading_draw, loading_since
 local function track_loading(id, text)
     if text == "~r~Objects loading..." then
-        if id ~= loading_draw then loading_since = os.clock() end
+        if id ~= loading_draw then
+            loading_since = os.clock()
+        end
         loading_draw = id
     elseif text == "~g~Objects loaded!" or id == loading_draw then
         loading_draw, loading_since = nil, nil
@@ -410,6 +412,7 @@ end
 
 function sampev.onSendCommand(cmd)
     local cmd_name = cmd:match("^(%/%S*)")
+    if not cmd_name then return end
     local is_script_sent = _commands_state.is_script_sending_command[cmd_name] == true
 
     if is_script_sent then
@@ -421,8 +424,10 @@ function sampev.onSendCommand(cmd)
 
     -- Backup calls do not depend on streamed objects and must not wait for them.
     local immediate_backup=cmd_name=='/pr' or cmd_name=='/fbackup' or cmd_name=='/nobackup'
-    local lookup = is_script_sent and CaptureRequests.is_lookup(cmd_name:sub(2))
-    if loading_draw and not immediate_backup and not (lookup and not wait_for_objects()) then
+    local name=cmd_name:sub(2):lower()
+    local lookup = is_script_sent and CaptureRequests.is_lookup(name)
+    local ready_lookup = lookup and (not wait_for_objects() or CaptureRequests.ready_during_load(name))
+    if loading_draw and not immediate_backup and not ready_lookup then
         lua_thread.create(function()
 
             while loading_draw do
@@ -441,7 +446,7 @@ function sampev.onSendCommand(cmd)
     end
 
     local result=shared.event_handler:process("SEND_COMMAND", cmd)
-    if result~=false and not is_script_sent then CaptureRequests.other_send(cmd_name:sub(2):lower()) end
+    if result~=false and not is_script_sent then CaptureRequests.other_send(name) end
     return result
 end
 
@@ -707,7 +712,7 @@ function main()
         if os.time()-last_save>=30 then save_config();last_save=os.time() end
         shared.hotkey_manager:update()
         process_player_tick()
-        if not wait_for_objects() then CaptureRequests.tick(send_hidden_now) end
+        CaptureRequests.tick(send_hidden_now,wait_for_objects())
         wait(0)
     end
 end

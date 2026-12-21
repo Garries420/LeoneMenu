@@ -7,11 +7,39 @@ local next_send=0
 local RESPONSE_WINDOW=5
 local MUTE_SECONDS=14
 local MAX_RETRIES=2
+local MAX_LIST_WAIT=6
+local points_received,points_rtt=false,nil
+-- SA-MP can report a spawned player before Horizon has even shown Login.
+-- Only gate a fresh connection. A mid-game script reload has no new welcome.
+local login_wait,clear_since
+local CONNECT_FALLBACK=10
+local LOGIN_FALLBACK=2
+
+local function login_ready()
+    login_wait,clear_since=nil,nil
+end
+
+local function blocked()
+    clear_since=nil
+end
+
+-- A fast points reply gives us a live estimate of dialog latency. Stay
+-- conservative if there's no sample, or if the server is responding slowly.
+local function list_wait(sample)
+    if not sample then return MAX_LIST_WAIT end
+    return math.min(MAX_LIST_WAIT,math.max(2,4*sample))
+end
 -- The generic mute reply needs unambiguous command order. A turf dialog,
 -- however, is identifiable even if another chat line was sent in between.
 local turf_request
 
 function Q.is_lookup(name) return commands[name]==true end
+
+function Q.ready_during_load(name)
+    -- The list comes from the same server as /points, independent of streamed
+    -- map objects. Only use this shortcut after a points reply this session.
+    return name=='turfs' and points_received
+end
 
 local function remove(list,name)
     for i,entry in ipairs(list) do
@@ -37,6 +65,8 @@ end
 
 function Q.connect()
     queue,outstanding,recent={},{},{}
+    login_wait,clear_since=CONNECT_FALLBACK,nil
+    points_received,points_rtt=false,nil
     turf_request=nil
     next_send=0
     Q.enqueue('points')
@@ -62,7 +92,7 @@ local function retry(entry,due)
     queue[#queue+1]=entry
 end
 
-function Q.tick(send)
+function Q.tick(send,loading)
     if not queue[1] and not turf_request then return end
     local now=os.clock()
     if turf_request and turf_request.deadline and now>=turf_request.deadline then
@@ -74,14 +104,26 @@ function Q.tick(send)
     if now<next_send then return end
     local index,entry
     for i,item in ipairs(queue) do
-        if item.due<=now and (not entry or item.due<entry.due
+        if item.due<=now and (not loading or Q.ready_during_load(item.name))
+            and (not entry or item.due<entry.due
             or (item.due==entry.due and item.retries>0 and entry.retries==0)) then
             index,entry=i,item
         end
     end
-    if not entry then return end
-    if sampGetGamestate()~=3 or not sampIsLocalPlayerSpawned() or isPauseMenuActive()
-        or sampIsChatInputActive() or sampIsDialogActive() then return end
+    if not entry then return blocked() end
+    if sampGetGamestate()~=3 then return blocked() end
+    if not sampIsLocalPlayerSpawned() then return blocked() end
+    if isPauseMenuActive() then return blocked() end
+    if sampIsChatInputActive() then return blocked() end
+    if sampIsDialogActive() then return blocked() end
+    if login_wait then
+        -- Normally the welcome releases both queued lookups on the next frame.
+        -- If another script consumes the chat line, count only time spent
+        -- spawned with no dialog open. Never count time typing a password.
+        clear_since=clear_since or now
+        if now-clear_since<login_wait then return end
+        login_ready()
+    end
     expire(now)
     table.remove(queue,index)
     entry.at=now
@@ -90,8 +132,8 @@ function Q.tick(send)
     if entry.name=='turfs' then
         turf_request=entry
         entry.page,entry.total=1,nil
-        entry.deadline=now+(entry.retries==0 and 6 or MUTE_SECONDS)
-        entry.mute_seen=nil
+        entry.deadline=now+(entry.retries==0 and list_wait(points_rtt) or MUTE_SECONDS)
+        entry.mute_seen,entry.incomplete=nil,nil
     end
     next_send=now+1
     send(entry.name)
@@ -118,38 +160,75 @@ end
 
 function Q.dialog(title)
     if type(title)~="string" then return end
-    if title=='{FFA500}Horizon Roleplay Points' then answered('points') end
+    if Rules.trim(Rules.strip(title)):lower()=='login' then
+        login_wait,clear_since=LOGIN_FALLBACK,nil
+        return
+    end
+    if title=='{FFA500}Horizon Roleplay Points' then
+        login_ready()
+        points_received=true
+        local elapsed=recent.points and os.clock()-recent.points
+        if elapsed and elapsed>=0 and elapsed<=MAX_LIST_WAIT then points_rtt=elapsed end
+        -- A late points reply can still shorten the initial no-sample timeout.
+        -- Never pull a mute retry forward or interfere with a page in progress.
+        local r=turf_request
+        if points_rtt and r and r.page==1 and r.retries==0 and r.deadline and not r.mute_seen then
+            r.deadline=math.min(r.deadline,r.at+list_wait(points_rtt))
+        end
+        answered('points')
+    end
 end
 
--- Only advance a hidden list once per valid page. A late reply can still
+-- Only advance a hidden list once per expected page. A late reply can still
 -- cancel a queued retry, including while chat or a dialog blocks sending.
 function Q.turf_page(page,total,valid,manual)
     local request=turf_request
     -- The server accepted /turfs, so a later mute belongs to a different
     -- command. Keep watching for missing pages independently of that.
     remove(outstanding,'turfs')
-    if not valid then return false end
     if manual or not request then
-        answered('turfs')
-        turf_request=nil
+        if valid then
+            answered('turfs')
+            turf_request=nil
+        end
         return false
     end
     if page~=request.page or (request.total and request.total~=total) then return false end
+    -- Even an unreadable first page must not prevent a usable second page
+    -- from arriving. Keep the existing bounded recovery for incomplete lists.
+    if not valid then request.incomplete=request.incomplete or page end
     if page==total then
+        if request.incomplete then return false end
         answered('turfs')
         turf_request=nil
         return false
     end
     request.page,request.total=page+1,total
-    if request.deadline then request.deadline=math.max(request.deadline,os.clock()+6) end
+    if not request.mute_seen then
+        local now=os.clock()
+        local delay=list_wait(math.max(points_rtt or 0,now-request.at))
+        if not request.deadline then
+            -- A delayed page arrived while the retry was still queued.
+            -- Give the next page time to cancel it before starting over.
+            request.due=math.max(request.due,now+delay)
+        elseif request.retries==0 then request.deadline=now+delay
+        else request.deadline=math.max(request.deadline,now+delay) end
+    end
     return true
 end
 
 function Q.message(text)
     local now=os.clock()
     expire(now)
-    if not outstanding[1] and not queue[1] and not turf_request then return end
+    if not login_wait and not outstanding[1] and not queue[1] and not turf_request then return end
     local plain=Rules.trim(Rules.strip(text)):gsub('^%[%d%d:%d%d:%d%d%]%s*','')
+    if login_wait then
+        if plain:match('^Welcome to Horizon Roleplay,%s+.+%.$') then
+            login_ready()
+        elseif plain:match('^Family MOTD:%s*%S') then
+            login_ready()
+        end
+    end
     if plain=='Point Info:' or plain=='No family has capped the point or the point is not ready to be capped.' then
         answered('pointinfo')
     elseif plain=='Turf Info:' or plain=='Nobody is attempting to capture any turfs or no turfs are available for capture yet.' then
