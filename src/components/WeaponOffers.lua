@@ -22,16 +22,32 @@ local groups = {
 }
 local by_name = {}
 local weapon_names = {}
+-- Camera and parachute can be dropped, but cannot be crafted.
+local drop_by_id = {[43]='camera', [46]='parachute'}
 for _, group in ipairs(groups) do
     group.ranks = {}
     for index, weapon in ipairs(group.weapons) do
         local name, id, tier, alternate = unpack(weapon)
         local rank = tier or index
         by_name[name] = {group = group, rank = rank}
+        drop_by_id[id] = name
+        if alternate then drop_by_id[alternate] = name end
         weapon_names[#weapon_names+1]=name
         group.ranks[id] = rank
         if alternate then group.ranks[alternate] = rank end
     end
+end
+
+function W.drop_held(args)
+    if Rules.trim(args or '')~='' then return msg('Usage: /dw') end
+    if sampGetGamestate()~=3 or not sampIsLocalPlayerSpawned() or not doesCharExist(PLAYER_PED) then
+        return msg('Spawn first to drop a weapon.')
+    end
+    local id=getCurrentCharWeapon(PLAYER_PED)
+    if id==0 then return msg('You are not holding a weapon.') end
+    local name=drop_by_id[id]
+    if not name then return msg('This weapon cannot be dropped with /dropweapon.') end
+    sampSendChat('/dropweapon '..name)
 end
 
 local drop_names={'sdpistol','9mm','shotgun','mp5','uzi','tec9','rifle','m4','ak47'}

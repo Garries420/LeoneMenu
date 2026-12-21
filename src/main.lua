@@ -3,7 +3,7 @@
 __luapack_timestamp = __luapack_timestamp
 
 script_name("Leone Menu")
-script_version("1.2.5")
+script_version("1.2.6")
 script_authors("Kev", "Futurestunt", "Garry")
 
 local bit = require("bit")
@@ -53,7 +53,20 @@ local _commands_state = {
     is_cmd_self_sent = {},
     is_script_sending_command = {},
 }
-local _is_loading_interior = false
+local loading_draw, loading_since
+local function track_loading(id, text)
+    if text == "~r~Objects loading..." then
+        if id ~= loading_draw then loading_since = os.clock() end
+        loading_draw = id
+    elseif text == "~g~Objects loaded!" or id == loading_draw then
+        loading_draw, loading_since = nil, nil
+    end
+end
+
+-- A lost textdraw update must not strand the server list requests forever.
+local function wait_for_objects()
+    return loading_draw ~= nil and os.clock() - loading_since < 15
+end
 
 string.trim = string.trim or function(s)
     return s:match("^%s*(.-)%s*$")
@@ -291,6 +304,8 @@ function sampev.onServerMessage(color, text)
 end
 
 function sampev.onInitGame()
+    loading_draw, loading_since = nil, nil
+    _commands_state.is_cmd_self_sent, _commands_state.is_script_sending_command = {}, {}
     CaptureRequests.connect()
     shared.event_handler:process('SERVER_CONNECTED')
 end
@@ -329,13 +344,7 @@ function sampev.onShowDialog(id, style, title, button1, button2, text)
 end
 
 function sampev.onShowTextDraw(id, data)
-
-    if data.text == "~r~Objects loading..." then
-        _is_loading_interior = true
-    elseif data.text == "~g~Objects loaded!" then
-        _is_loading_interior = false
-        end
-
+    track_loading(id, data.text)
     return shared.event_handler:process("SHOW_TEXTDRAW", id, data)
 end
 
@@ -344,10 +353,12 @@ function sampev.onToggleSelectTextDraw(state, hovercolor)
 end
 
 function sampev.onTextDrawHide(id)
+    track_loading(id, nil)
     return shared.event_handler:process('HIDE_TEXTDRAW',id)
 end
 
 function sampev.onTextDrawSetString(id,text)
+    track_loading(id, text)
     return shared.event_handler:process('TEXTDRAW_SET_STRING',id,text)
 end
 
@@ -410,10 +421,11 @@ function sampev.onSendCommand(cmd)
 
     -- Backup calls do not depend on streamed objects and must not wait for them.
     local immediate_backup=cmd_name=='/pr' or cmd_name=='/fbackup' or cmd_name=='/nobackup'
-    if _is_loading_interior and not immediate_backup then
+    local lookup = is_script_sent and CaptureRequests.is_lookup(cmd_name:sub(2))
+    if loading_draw and not immediate_backup and not (lookup and not wait_for_objects()) then
         lua_thread.create(function()
 
-            while _is_loading_interior do
+            while loading_draw do
                 wait(100)
             end
 
@@ -695,7 +707,7 @@ function main()
         if os.time()-last_save>=30 then save_config();last_save=os.time() end
         shared.hotkey_manager:update()
         process_player_tick()
-        if not _is_loading_interior then CaptureRequests.tick(send_hidden_now) end
+        if not wait_for_objects() then CaptureRequests.tick(send_hidden_now) end
         wait(0)
     end
 end

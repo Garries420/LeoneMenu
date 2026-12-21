@@ -95,6 +95,40 @@ local function _send_system_priority_command(command)
     raknetDeleteBitStream(bs)
 end
 
+local function turf_page(title)
+    if type(title)~='string' then return end
+    local plain=Rules.trim(Rules.strip(title))
+    if plain=='Horizon Roleplay Turfs' then return 1,1 end
+    local page,total=plain:match('^Horizon Roleplay Turfs%s*%-%s*Page%s+(%d+)%s*/%s*(%d+)$')
+    page,total=tonumber(page),tonumber(total)
+    if page and page>=1 and page<=total then return page,total end
+end
+
+local function read_turfs(id,page,total,text)
+    -- Parse each row separately. Color tags around the labels and values
+    -- vary, and a damaged row must not borrow hours from the following row.
+    local found,available=false,false
+    for line in text:gmatch('[^\r\n]+') do
+        local row=Rules.strip(line):gsub('%s+',' ')
+        local name,owner,hours=row:match('Name:%s*([^|]-)%s*|%s*Owner:%s*([^|]-)%s*|%s*Captured By:[^|]*|%s*Hours:%s*(%d+)')
+        local turf=_turfs[name]
+        if turf and owner~='' then
+            turf.owner=owner=='Neutral' and '{2641FE}Neutral' or owner
+            turf.hours,turf.known=tonumber(hours),true
+            found=true
+            if turf.hours==0 then available=true end
+        end
+    end
+    local manual=is_command_self_sent('turfs')
+    if require('src.core.CaptureRequests').turf_page(page,total,found,manual) then
+        sampSendDialogResponse(id,1,1,'')
+    end
+    if available and _active_turf_war.refresh_timer:is_paused() then
+        samp_send_hidden_command('turfinfo')
+    end
+    return manual
+end
+
 local function _end_turf_war()
     _active_turf_war.refresh_timer:pause()
 
@@ -126,41 +160,10 @@ local function _register_event_handlers()
     shared.event_handler:register(
         "SHOW_DIALOG",
         function(id, style, title, button1, button2, text)
-            if title:match("^%{FFA500%}Horizon Roleplay Turfs %- %{FFFFFF%}Page %d+%/%d+$") then
-                return { id, title, text }
-            end
-            return false
+            local page,total=turf_page(title)
+            if page and type(text)=='string' then return {id,page,total,text} end
         end,
-        function(id, title, text)
-            local fetched_turfs = {}
-            for name, owner, hours in text:gmatch("{FFA500}Name:{FFFFFF} (.-) {FFA500}| Owner:(.-) {FFA500}| Captured By:{FFFFFF} .- {FFA500}| Hours:{FFFFFF} (%d+)") do
-                owner = owner:gsub("%s+", "", 1)
-
-                if owner == "{FFFFFF}Neutral" then
-                    owner = "{2641FE}Neutral"
-                end
-
-                table.insert(fetched_turfs, { name = name, owner = owner, hours = tonumber(hours) })
-            end
-
-            for _, fetched_turf in ipairs(fetched_turfs) do
-                if _turfs[fetched_turf.name] then
-                    _turfs[fetched_turf.name].owner = fetched_turf.owner
-                    _turfs[fetched_turf.name].hours = fetched_turf.hours
-                    _turfs[fetched_turf.name].known = true
-                end
-
-                if fetched_turf.hours == 0 and _active_turf_war.refresh_timer:is_paused() then
-                    samp_send_hidden_command("turfinfo")
-                end
-            end
-
-            if title == "{FFA500}Horizon Roleplay Turfs - {FFFFFF}Page 1/2" and is_command_self_sent("turfs") == false then
-                sampSendDialogResponse(id, 1, 1, "")
-            end
-
-            return is_command_self_sent("turfs")
-        end
+        read_turfs
     )
 
     shared.event_handler:register(

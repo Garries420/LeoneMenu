@@ -441,6 +441,8 @@ local function _register_commands()
         end
     )
 
+    sampRegisterChatCommand("dw", WeaponOffers.drop_held)
+
     sampRegisterChatCommand(
         "leone",
         function(args)

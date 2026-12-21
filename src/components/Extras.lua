@@ -122,6 +122,7 @@ function E:render_random()
         imgui.Text('Locate next or currently ongoing turf - /findturf')
         imgui.Text('Quickly reconnect to the server - /recon')
         imgui.Text('Quickly reconnect to the server with a different name - /name <name>')
+        imgui.Text('Quickly drop the weapon you have in your hand currently - /dw')
     end)
 end
 function E:render_vehicles()

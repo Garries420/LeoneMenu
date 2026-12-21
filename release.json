@@ -1,5 +1,5 @@
 {
-  "version": "1.2.5",
-  "note": "Events vesting, easier gang edits, vacant slots skipped. Radio uses /fmotd again.",
+  "version": "1.2.6",
+  "note": "Fixed missing turf HUD on login. Use /dw to drop the weapon in your hand.",
   "runtime": 5
 }
