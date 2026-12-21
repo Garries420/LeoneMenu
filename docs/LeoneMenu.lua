@@ -1658,6 +1658,7 @@ function E:render_random()
         imgui.Text('Locate next or currently ongoing turf - /findturf')
         imgui.Text('Quickly reconnect to the server - /recon')
         imgui.Text('Quickly reconnect to the server with a different name - /name <name>')
+        imgui.Text('Quickly drop the weapon you have in your hand currently - /dw')
     end)
 end
 function E:render_vehicles()
@@ -3084,6 +3085,8 @@ local function _register_commands()
         end
     )
 
+    sampRegisterChatCommand("dw", WeaponOffers.drop_held)
+
     sampRegisterChatCommand(
         "leone",
         function(args)
@@ -4449,6 +4452,40 @@ local function _send_system_priority_command(command)
     raknetDeleteBitStream(bs)
 end
 
+local function turf_page(title)
+    if type(title)~='string' then return end
+    local plain=Rules.trim(Rules.strip(title))
+    if plain=='Horizon Roleplay Turfs' then return 1,1 end
+    local page,total=plain:match('^Horizon Roleplay Turfs%s*%-%s*Page%s+(%d+)%s*/%s*(%d+)$')
+    page,total=tonumber(page),tonumber(total)
+    if page and page>=1 and page<=total then return page,total end
+end
+
+local function read_turfs(id,page,total,text)
+    -- Parse each row separately. Color tags around the labels and values
+    -- vary, and a damaged row must not borrow hours from the following row.
+    local found,available=false,false
+    for line in text:gmatch('[^\r\n]+') do
+        local row=Rules.strip(line):gsub('%s+',' ')
+        local name,owner,hours=row:match('Name:%s*([^|]-)%s*|%s*Owner:%s*([^|]-)%s*|%s*Captured By:[^|]*|%s*Hours:%s*(%d+)')
+        local turf=_turfs[name]
+        if turf and owner~='' then
+            turf.owner=owner=='Neutral' and '{2641FE}Neutral' or owner
+            turf.hours,turf.known=tonumber(hours),true
+            found=true
+            if turf.hours==0 then available=true end
+        end
+    end
+    local manual=is_command_self_sent('turfs')
+    if require('src.core.CaptureRequests').turf_page(page,total,found,manual) then
+        sampSendDialogResponse(id,1,1,'')
+    end
+    if available and _active_turf_war.refresh_timer:is_paused() then
+        samp_send_hidden_command('turfinfo')
+    end
+    return manual
+end
+
 local function _end_turf_war()
     _active_turf_war.refresh_timer:pause()
 
@@ -4480,41 +4517,10 @@ local function _register_event_handlers()
     shared.event_handler:register(
         "SHOW_DIALOG",
         function(id, style, title, button1, button2, text)
-            if title:match("^%{FFA500%}Horizon Roleplay Turfs %- %{FFFFFF%}Page %d+%/%d+$") then
-                return { id, title, text }
-            end
-            return false
+            local page,total=turf_page(title)
+            if page and type(text)=='string' then return {id,page,total,text} end
         end,
-        function(id, title, text)
-            local fetched_turfs = {}
-            for name, owner, hours in text:gmatch("{FFA500}Name:{FFFFFF} (.-) {FFA500}| Owner:(.-) {FFA500}| Captured By:{FFFFFF} .- {FFA500}| Hours:{FFFFFF} (%d+)") do
-                owner = owner:gsub("%s+", "", 1)
-
-                if owner == "{FFFFFF}Neutral" then
-                    owner = "{2641FE}Neutral"
-                end
-
-                table.insert(fetched_turfs, { name = name, owner = owner, hours = tonumber(hours) })
-            end
-
-            for _, fetched_turf in ipairs(fetched_turfs) do
-                if _turfs[fetched_turf.name] then
-                    _turfs[fetched_turf.name].owner = fetched_turf.owner
-                    _turfs[fetched_turf.name].hours = fetched_turf.hours
-                    _turfs[fetched_turf.name].known = true
-                end
-
-                if fetched_turf.hours == 0 and _active_turf_war.refresh_timer:is_paused() then
-                    samp_send_hidden_command("turfinfo")
-                end
-            end
-
-            if title == "{FFA500}Horizon Roleplay Turfs - {FFFFFF}Page 1/2" and is_command_self_sent("turfs") == false then
-                sampSendDialogResponse(id, 1, 1, "")
-            end
-
-            return is_command_self_sent("turfs")
-        end
+        read_turfs
     )
 
     shared.event_handler:register(
@@ -5232,16 +5238,32 @@ local groups = {
 }
 local by_name = {}
 local weapon_names = {}
+-- Camera and parachute can be dropped, but cannot be crafted.
+local drop_by_id = {[43]='camera', [46]='parachute'}
 for _, group in ipairs(groups) do
     group.ranks = {}
     for index, weapon in ipairs(group.weapons) do
         local name, id, tier, alternate = unpack(weapon)
         local rank = tier or index
         by_name[name] = {group = group, rank = rank}
+        drop_by_id[id] = name
+        if alternate then drop_by_id[alternate] = name end
         weapon_names[#weapon_names+1]=name
         group.ranks[id] = rank
         if alternate then group.ranks[alternate] = rank end
     end
+end
+
+function W.drop_held(args)
+    if Rules.trim(args or '')~='' then return msg('Usage: /dw') end
+    if sampGetGamestate()~=3 or not sampIsLocalPlayerSpawned() or not doesCharExist(PLAYER_PED) then
+        return msg('Spawn first to drop a weapon.')
+    end
+    local id=getCurrentCharWeapon(PLAYER_PED)
+    if id==0 then return msg('You are not holding a weapon.') end
+    local name=drop_by_id[id]
+    if not name then return msg('This weapon cannot be dropped with /dropweapon.') end
+    sampSendChat('/dropweapon '..name)
 end
 
 local drop_names={'sdpistol','9mm','shotgun','mp5','uzi','tec9','rifle','m4','ak47'}
@@ -5467,6 +5489,11 @@ local next_send=0
 local RESPONSE_WINDOW=5
 local MUTE_SECONDS=14
 local MAX_RETRIES=2
+-- The generic mute reply needs unambiguous command order. A turf dialog,
+-- however, is identifiable even if another chat line was sent in between.
+local turf_request
+
+function Q.is_lookup(name) return commands[name]==true end
 
 local function remove(list,name)
     for i,entry in ipairs(list) do
@@ -5476,6 +5503,7 @@ end
 
 function Q.enqueue(name)
     if not commands[name] then return false end
+    if name=='turfs' and turf_request then return true end
     -- Several zones or zero-hour rows can request the same information at once.
     local now=os.clock()
     if recent[name] and now-recent[name]<RESPONSE_WINDOW then return true end
@@ -5491,6 +5519,7 @@ end
 
 function Q.connect()
     queue,outstanding,recent={},{},{}
+    turf_request=nil
     next_send=0
     Q.enqueue('points')
     Q.enqueue('turfs')
@@ -5502,9 +5531,28 @@ local function expire(now)
     end
 end
 
+local function retry(entry,due)
+    if entry.retries>=MAX_RETRIES then
+        if entry.name=='turfs' then
+            turf_request=nil
+            print('[Leone Menu] Turf list incomplete after three attempts. Use /turfs to refresh.')
+        end
+        return
+    end
+    entry.retries=entry.retries+1
+    entry.due=due
+    queue[#queue+1]=entry
+end
+
 function Q.tick(send)
-    if not queue[1] then return end
+    if not queue[1] and not turf_request then return end
     local now=os.clock()
+    if turf_request and turf_request.deadline and now>=turf_request.deadline then
+        remove(outstanding,'turfs')
+        turf_request.deadline=nil
+        retry(turf_request,now)
+    end
+    if not queue[1] then return end
     if now<next_send then return end
     local index,entry
     for i,item in ipairs(queue) do
@@ -5521,6 +5569,12 @@ function Q.tick(send)
     entry.at=now
     recent[entry.name]=now
     outstanding[#outstanding+1]=entry
+    if entry.name=='turfs' then
+        turf_request=entry
+        entry.page,entry.total=1,nil
+        entry.deadline=now+(entry.retries==0 and 6 or MUTE_SECONDS)
+        entry.mute_seen=nil
+    end
     next_send=now+1
     send(entry.name)
 end
@@ -5529,6 +5583,7 @@ function Q.other_send(name)
     -- An unrelated command or chat line makes the next generic rejection ambiguous.
     -- Leave its warning visible. Never replay a player's command.
     outstanding={}
+    if name=='turfs' then turf_request=nil end
     if commands[name] then
         -- A manual attempt can replace an unsent lookup, but only a successful
         -- answer should cancel a failed lookup's scheduled retry.
@@ -5545,14 +5600,37 @@ end
 
 function Q.dialog(title)
     if type(title)~="string" then return end
-    if title=='{FFA500}Horizon Roleplay Points' then answered('points')
-    elseif title:match('^%{FFA500%}Horizon Roleplay Turfs %- %{FFFFFF%}Page %d+/%d+$') then answered('turfs') end
+    if title=='{FFA500}Horizon Roleplay Points' then answered('points') end
+end
+
+-- Only advance a hidden list once per valid page. A late reply can still
+-- cancel a queued retry, including while chat or a dialog blocks sending.
+function Q.turf_page(page,total,valid,manual)
+    local request=turf_request
+    -- The server accepted /turfs, so a later mute belongs to a different
+    -- command. Keep watching for missing pages independently of that.
+    remove(outstanding,'turfs')
+    if not valid then return false end
+    if manual or not request then
+        answered('turfs')
+        turf_request=nil
+        return false
+    end
+    if page~=request.page or (request.total and request.total~=total) then return false end
+    if page==total then
+        answered('turfs')
+        turf_request=nil
+        return false
+    end
+    request.page,request.total=page+1,total
+    if request.deadline then request.deadline=math.max(request.deadline,os.clock()+6) end
+    return true
 end
 
 function Q.message(text)
     local now=os.clock()
     expire(now)
-    if not outstanding[1] and not queue[1] then return end
+    if not outstanding[1] and not queue[1] and not turf_request then return end
     local plain=Rules.trim(Rules.strip(text)):gsub('^%[%d%d:%d%d:%d%d%]%s*','')
     if plain=='Point Info:' or plain=='No family has capped the point or the point is not ready to be capped.' then
         answered('pointinfo')
@@ -5564,16 +5642,19 @@ function Q.message(text)
     elseif plain=='You are muted from submitting commands right now.'
         or plain:match('^You have been muted automatically for spamming%. Please wait %d+ seconds and try again%.$') then
         local failed=table.remove(outstanding,1)
+        -- With an intervening command the warning stays visible, but don't
+        -- let the missing-list timeout fire in the middle of that mute.
+        if turf_request and turf_request.deadline and not turf_request.mute_seen then
+            turf_request.mute_seen=true
+            turf_request.deadline=now+MUTE_SECONDS
+        end
         if not failed then return end
         -- Each rejection gets its own deadline. Never move a previous retry.
-        if failed.retries<MAX_RETRIES then
-            failed.retries=failed.retries+1
-            failed.due=now+MUTE_SECONDS
-            for _,item in ipairs(queue) do
-                if item.retries==0 and item.due<=now then item.due=failed.due end
-            end
-            queue[#queue+1]=failed
+        if failed==turf_request then failed.deadline=nil end
+        for _,item in ipairs(queue) do
+            if item.retries==0 and item.due<=now then item.due=now+MUTE_SECONDS end
         end
+        retry(failed,now+MUTE_SECONDS)
         return false
     end
 end
@@ -7032,7 +7113,7 @@ local R=require('src.core.Rules')
 local default_roster=require('src.core.AllianceRoster')
 local Http=require('src.utils.AsyncHttpRequest')
 local json=require('dkjson')
-local U={version='1.2.5',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
+local U={version='1.2.6',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
 local base='https://garries420.github.io/LeoneMenu/'
 local skin_base='https://leone.lol/'
 local menu_url=base..'LeoneMenu.lua'
@@ -7294,7 +7375,7 @@ package.preload['src.main'] = function()
 __luapack_timestamp = __luapack_timestamp
 
 script_name("Leone Menu")
-script_version("1.2.5")
+script_version("1.2.6")
 script_authors("Kev", "Futurestunt", "Garry")
 
 local bit = require("bit")
@@ -7344,7 +7425,20 @@ local _commands_state = {
     is_cmd_self_sent = {},
     is_script_sending_command = {},
 }
-local _is_loading_interior = false
+local loading_draw, loading_since
+local function track_loading(id, text)
+    if text == "~r~Objects loading..." then
+        if id ~= loading_draw then loading_since = os.clock() end
+        loading_draw = id
+    elseif text == "~g~Objects loaded!" or id == loading_draw then
+        loading_draw, loading_since = nil, nil
+    end
+end
+
+-- A lost textdraw update must not strand the server list requests forever.
+local function wait_for_objects()
+    return loading_draw ~= nil and os.clock() - loading_since < 15
+end
 
 string.trim = string.trim or function(s)
     return s:match("^%s*(.-)%s*$")
@@ -7582,6 +7676,8 @@ function sampev.onServerMessage(color, text)
 end
 
 function sampev.onInitGame()
+    loading_draw, loading_since = nil, nil
+    _commands_state.is_cmd_self_sent, _commands_state.is_script_sending_command = {}, {}
     CaptureRequests.connect()
     shared.event_handler:process('SERVER_CONNECTED')
 end
@@ -7620,13 +7716,7 @@ function sampev.onShowDialog(id, style, title, button1, button2, text)
 end
 
 function sampev.onShowTextDraw(id, data)
-
-    if data.text == "~r~Objects loading..." then
-        _is_loading_interior = true
-    elseif data.text == "~g~Objects loaded!" then
-        _is_loading_interior = false
-        end
-
+    track_loading(id, data.text)
     return shared.event_handler:process("SHOW_TEXTDRAW", id, data)
 end
 
@@ -7635,10 +7725,12 @@ function sampev.onToggleSelectTextDraw(state, hovercolor)
 end
 
 function sampev.onTextDrawHide(id)
+    track_loading(id, nil)
     return shared.event_handler:process('HIDE_TEXTDRAW',id)
 end
 
 function sampev.onTextDrawSetString(id,text)
+    track_loading(id, text)
     return shared.event_handler:process('TEXTDRAW_SET_STRING',id,text)
 end
 
@@ -7701,10 +7793,11 @@ function sampev.onSendCommand(cmd)
 
     -- Backup calls do not depend on streamed objects and must not wait for them.
     local immediate_backup=cmd_name=='/pr' or cmd_name=='/fbackup' or cmd_name=='/nobackup'
-    if _is_loading_interior and not immediate_backup then
+    local lookup = is_script_sent and CaptureRequests.is_lookup(cmd_name:sub(2))
+    if loading_draw and not immediate_backup and not (lookup and not wait_for_objects()) then
         lua_thread.create(function()
 
-            while _is_loading_interior do
+            while loading_draw do
                 wait(100)
             end
 
@@ -7986,7 +8079,7 @@ function main()
         if os.time()-last_save>=30 then save_config();last_save=os.time() end
         shared.hotkey_manager:update()
         process_player_tick()
-        if not _is_loading_interior then CaptureRequests.tick(send_hidden_now) end
+        if not wait_for_objects() then CaptureRequests.tick(send_hidden_now) end
         wait(0)
     end
 end
@@ -9417,7 +9510,8 @@ local sections={
         'Cooldown on /afree and /al','Lawyer cooldown overlay position and scroll wheel size','Reset size of lawyer cooldown overlay'},
     {'miscellaneous','Random',"Skips over parachute but it reappears once you're falling - /skippara",'Anti Spam','Sign check - /si','Change insurance location - /ins',
         'Guard nearby players quickly (guardnear) - /v','Locate next or currently ongoing turf - /findturf','Quickly reconnect to the server - /recon',
-        'Quickly reconnect to the server with a different name - /name <name>'},
+        'Quickly reconnect to the server with a different name - /name <name>',
+        'Quickly drop the weapon you have in your hand currently - /dw'},
     {'miscellaneous','Vehicles','Vehicle storage and typed slot preview - /vst /fv /vtow','Spawn/Despawn vehicle - /vst',
         'Find Vehicle - /fv','Tow vehicle - /vtow'},
     {'miscellaneous','Paycheck Weapons','Automatically drop bad weapons on paycheck','Configure which weapon gifts to drop - /dropgun'},
@@ -11357,7 +11451,7 @@ end
 
 local package_check = require('src.core.Package')
 package_check.count=310
-package_check.note="Events vesting, easier gang edits, vacant slots skipped. Radio uses /fmotd again."
+package_check.note="Fixed missing turf HUD on login. Use /dw to drop the weapon in your hand."
 local ready, mismatch = package_check.check({
     ["lib/dkjson.lua"] = "1f56a6971ffce3021ece3afdc06163f10bee91264d0d29cc88bbbeb43cffd2d2",
     ["lib/effil.lua"] = "5685236a73337237372226bef9740a6f7cb981998912724a0e4bd326da7e96dd",
@@ -11671,7 +11765,7 @@ local ready, mismatch = package_check.check({
     ["resource/Leone Menu/tshirt.png"] = "27393db39381a38dc1bae7d9bbeaf6d10ea1d93480162f9d3f52cb05fade7021",
 })
 if not ready then
-    package_check.recover("1.2.5", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
+    package_check.recover("1.2.6", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
     return
 end
 return require('src.main')
