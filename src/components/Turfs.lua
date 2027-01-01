@@ -267,6 +267,7 @@ local function _register_event_handlers()
             _turfs[turf].known = true
 
             _end_turf_war()
+            require('src.core.CaptureRequests').after_capture()
         end
     )
 

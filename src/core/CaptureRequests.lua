@@ -8,6 +8,8 @@ local RESPONSE_WINDOW=5
 local MUTE_SECONDS=14
 local MAX_RETRIES=2
 local MAX_LIST_WAIT=6
+local LIST_GAP=5
+local refreshes,points_due={},nil
 local points_received,points_rtt=false,nil
 -- SA-MP can report a spawned player before Horizon has even shown Login.
 -- Only gate a fresh connection. A mid-game script reload has no new welcome.
@@ -34,6 +36,23 @@ end
 local turf_request
 
 function Q.is_lookup(name) return commands[name]==true end
+
+-- Keep future checks separate from the send queue. A dialog received before
+-- a scheduled refresh must not cancel it. Nearby events can share one pair.
+local function schedule_refresh(due)
+    for i,at in ipairs(refreshes) do
+        if math.abs(at-due)<LIST_GAP then
+            refreshes[i]=math.min(at,due)
+            return
+        end
+        if due<at then table.insert(refreshes,i,due);return end
+    end
+    refreshes[#refreshes+1]=due
+end
+
+function Q.after_capture()
+    schedule_refresh(os.clock()+10)
+end
 
 function Q.ready_during_load(name)
     -- The list comes from the same server as /points, independent of streamed
@@ -65,6 +84,7 @@ end
 
 function Q.connect()
     queue,outstanding,recent={},{},{}
+    refreshes,points_due={},nil
     login_wait,clear_since=CONNECT_FALLBACK,nil
     points_received,points_rtt=false,nil
     turf_request=nil
@@ -93,8 +113,13 @@ local function retry(entry,due)
 end
 
 function Q.tick(send,loading)
-    if not queue[1] and not turf_request then return end
+    if not queue[1] and not turf_request and not refreshes[1] and not points_due then return end
     local now=os.clock()
+    if points_due and now>=points_due and not (turf_request and turf_request.mute_seen) then
+        Q.enqueue('points')
+        points_due=nil
+    end
+    if refreshes[1] and now>=refreshes[1] then Q.enqueue('turfs') end
     if turf_request and turf_request.deadline and now>=turf_request.deadline then
         remove(outstanding,'turfs')
         turf_request.deadline=nil
@@ -130,6 +155,12 @@ function Q.tick(send,loading)
     recent[entry.name]=now
     outstanding[#outstanding+1]=entry
     if entry.name=='turfs' then
+        -- Measure the gap from the actual send, even if a dialog delayed it.
+        if points_due and entry.mute_seen then points_due=now+LIST_GAP end
+        if refreshes[1] and refreshes[1]<=now then
+            repeat table.remove(refreshes,1) until not refreshes[1] or refreshes[1]>=now+LIST_GAP
+            points_due=now+LIST_GAP
+        end
         turf_request=entry
         entry.page,entry.total=1,nil
         entry.deadline=now+(entry.retries==0 and list_wait(points_rtt) or MUTE_SECONDS)
@@ -220,8 +251,12 @@ end
 function Q.message(text)
     local now=os.clock()
     expire(now)
-    if not login_wait and not outstanding[1] and not queue[1] and not turf_request then return end
     local plain=Rules.trim(Rules.strip(text)):gsub('^%[%d%d:%d%d:%d%d%]%s*','')
+    if plain:match('^Sign the check to receive your paycheck%.?$')
+        or plain:match('^You have 5 minutes to sign the check before it becomes invalid%.?$') then
+        schedule_refresh(now+30)
+    end
+    if not login_wait and not outstanding[1] and not queue[1] and not turf_request then return end
     if login_wait then
         if plain:match('^Welcome to Horizon Roleplay,%s+.+%.$') then
             login_ready()

@@ -199,6 +199,7 @@ local function _register_event_handlers()
             _points[point] = { name = point, owner = captured_by, hours = 25, known = true }
 
             _end_point_war()
+            require('src.core.CaptureRequests').after_capture()
         end
     )
 
