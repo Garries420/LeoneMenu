@@ -46,7 +46,7 @@ local sections={
     {'capture','Regroup checker','Checks the surrounding area for our own members','Quick usage - /rgcheck','RGCHECK'},
     {'capture','Position##capture','Turf and point overlay position and scroll wheel size','Overlay Style - Stacked and Vertical','Reset size of turf and point overlays'},
     {'phone','Phone','Show Player ID','Colorize Name','Hide Extra Lines'},
-    {'phone','SMS Players','Send SMS - /pm'},
+    {'phone','SMS & Call Players','Send SMS - /pm','Call a player - /pcall'},
     {'phone','Weapons','Aim and sell weapons - /sellgun','Craft weapons for yourself - /makegun','Auto accept weapons if offered at 1$ or 0$'}
 }
 function S.find(query,pages)

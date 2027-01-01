@@ -3,7 +3,7 @@ local R=require('src.core.Rules')
 local default_roster=require('src.core.AllianceRoster')
 local Http=require('src.utils.AsyncHttpRequest')
 local json=require('dkjson')
-local U={version='1.2.7',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
+local U={version='1.2.8',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
 local base='https://garries420.github.io/LeoneMenu/'
 local skin_base='https://leone.lol/'
 local menu_url=base..'LeoneMenu.lua'
@@ -11,6 +11,7 @@ local cache='config/Leone Menu/alliance-skins.html'
 local completed,http_request
 local startup_checked,manual_queued,manual_skins=false,false,false
 local next_skins_at=0
+local skin_interval=30
 local initial={68,94,62,221,214,229,234,235,261,272,43,91,76,132,137,209,212,230,236,107,195,270,269,271,106}
 U.alliance={version=2,skins=initial}
 U.sha256=require('src.utils.UpdateFiles').sha256
@@ -29,34 +30,85 @@ local function request(url,timeout,success,failure)
         completed=failure
     end
 end
+local function valid_manifest(m)
+    return type(m)=='table' and type(m.version)=='number' and m.version%1==0 and type(m.path)=='string'
+        and m.path:match('^skins/alliance%-skins%-%d%d%d%d%-%d%d%-%d%d_%d%d%-%d%d%-%d%d_CES?T%.html$')
+        and type(m.sha256)=='string' and #m.sha256==64 and m.sha256:match('^%x+$')
+end
+
+local cached_hash
+local function apply_skins(m,html)
+    if type(html)~='string' or #html>65536 or m.version<U.alliance.version or U.sha256(html)~=m.sha256:lower() then return end
+    local parsed=R.alliance(html)
+    if not parsed or not parsed.date or not parsed.roster or parsed.version~=m.version then return end
+    local changed=parsed.version>U.alliance.version
+    U.alliance=parsed
+    local saved=cached_hash==m.sha256 or Config.write(cache,html)
+    if saved then cached_hash=m.sha256 end
+    if changed and U.on_roster_update then U.on_roster_update() end
+    if not saved then return 'Alliance skins updated for this session only (cache unavailable)' end
+    return changed and 'Alliance skins updated' or 'Alliance skins are current'
+end
+
+-- Only a published snapshot is visible here. Polling remains independent of
+-- the live connection so a silent network failure cannot freeze the roster.
+local stream,next_poll,reconnect_at,backoff=nil,0,0,5
+local function watch_skins(now)
+    if not Http.watch or now<next_poll then return end
+    next_poll=now+0.25
+    if not stream then
+        if now<reconnect_at or sampGetGamestate()~=3 then return end
+        local ok,connection=pcall(Http.watch,skin_base..'skins/live')
+        if ok then stream=connection end
+    end
+    if stream then
+        local ok,data,done=pcall(stream.poll)
+        if ok and data then
+            local m=json.decode(data)
+            if valid_manifest(m) then
+                local status=apply_skins(m,m.html)
+                if status then
+                    U.skins_status=status
+                    next_skins_at=now+skin_interval
+                    backoff=5
+                end
+            end
+        end
+        if ok and not done then return end
+        if not ok then pcall(stream.stop) end
+        stream=nil
+    end
+    reconnect_at=now+backoff
+    backoff=math.min(120,backoff*2)
+end
+
 function U.check_skins(manual)
     if U.skins_busy or U.busy then return end
     U.skins_busy=true
-    U.skins_status='Checking alliance skins...'
+    local before=U.alliance.version
+    local fallback='Website unavailable - using the last available alliance skin list'
     local function finish(status)
         U.skins_status=status
         U.skins_busy=false
-        if manual then msg(U.skins_status) end
+        if manual then msg(status) end
     end
     local function check_feed(feed,unavailable)
-        request(feed..'skins/latest.json',20,function(res)
+        request(feed..'skins/latest.json',15,function(res)
             local m=res.status_code==200 and json.decode(res.text)
-            if type(m)~='table' or type(m.version)~='number' or m.version%1~=0 or type(m.path)~='string'
-                or not m.path:match('^skins/alliance%-skins%-%d%d%d%d%-%d%d%-%d%d_%d%d%-%d%d%-%d%d_CES?T%.html$')
-                or type(m.sha256)~='string' or #m.sha256~=64 or not m.sha256:match('^%x+$') then return unavailable() end
-            if m.version<U.alliance.version then return unavailable() end
-            if m.version==U.alliance.version and U.alliance.date then return finish('Alliance skins are current') end
-            request(feed..m.path,20,function(page)
-                local parsed=page.status_code==200 and U.sha256(page.text)==m.sha256:lower() and R.alliance(page.text)
-                if not parsed or not parsed.date or not parsed.roster or parsed.version~=m.version or parsed.version<U.alliance.version then return unavailable() end
-                if not Config.write(cache,page.text) then return finish('Could not save skin update; previous list retained') end
-                U.alliance=parsed
-                finish('Alliance skins updated')
+            if not valid_manifest(m) or m.version<U.alliance.version then return unavailable() end
+            if m.version==U.alliance.version and U.alliance.date and cached_hash==m.sha256 then
+                return finish(feed==skin_base and 'Alliance skins are current' or fallback)
+            end
+            request(feed..m.path,15,function(page)
+                local status=page.status_code==200 and apply_skins(m,page.text)
+                if not status then return unavailable() end
+                finish(feed==skin_base and status or fallback)
             end,unavailable)
         end,unavailable)
     end
     check_feed(skin_base,function()
-        check_feed(base,function() finish('Using the last available alliance skin list') end)
+        if U.alliance.version>before then return finish(U.skins_status) end
+        check_feed(base,function() finish(U.alliance.version>before and U.skins_status or fallback) end)
     end)
 end
 local Package=require('src.core.Package')
@@ -155,16 +207,26 @@ function U.start(resumed)
     if fallback and fallback.version>=U.alliance.version then U.alliance=fallback end
     local saved=Config.read(cache)
     local parsed=saved and R.alliance(saved)
-    if parsed and parsed.version>=U.alliance.version then U.alliance=parsed end
+    if parsed and parsed.version>=U.alliance.version then
+        U.alliance=parsed
+        if parsed.date and parsed.roster then cached_hash=U.sha256(saved) end
+        U.skins_status='Using saved alliance skins'
+    end
+    if Http.watch then
+        addEventHandler('onScriptTerminate',function(scr)
+            if scr==thisScript() and stream then stream.stop();stream=nil end
+        end)
+    end
 end
 
 function U.request_check()
-    if U.busy or U.skins_busy then return end
+    if U.busy or U.pending then return end
     manual_queued=true
     if not startup_checked then U.status='Update check queued until startup finishes' end
 end
 
 function U.tick(ready)
+    watch_skins(os.clock())
     if not ready then return end
     if http_request and http_request:poll() then http_request=nil end
     if completed then
@@ -180,10 +242,10 @@ function U.tick(ready)
         startup_checked=true
         manual_skins=manual_queued
         manual_queued=false
-        next_skins_at=now
+        if manual_skins then next_skins_at=now end
         U.check_menu(manual_skins)
-    elseif now>=next_skins_at then
-        next_skins_at=now+3600
+    elseif manual_skins or now>=next_skins_at then
+        next_skins_at=now+skin_interval
         U.check_skins(manual_skins)
         manual_skins=false
     end

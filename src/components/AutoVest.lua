@@ -318,7 +318,9 @@ local function _register_event_handlers()
     )
 end
 
+local announced=false
 local function announce_mode()
+    announced=true
     local mode=_config.vester_mode[0]
     if mode==VESTER_MODE.AUTOMATIC then
         local header='[Leone Menu] {FFFFFF}Vester Mode: Alliance'
@@ -337,6 +339,10 @@ local function announce_mode()
     else
         msg('Vester Mode: '..(mode==VESTER_MODE.URL and 'URL' or mode==VESTER_MODE.EVENTS and 'Events' or 'Manual'))
     end
+end
+
+Updates.on_roster_update=function()
+    if announced and _config.vester_mode[0]==VESTER_MODE.AUTOMATIC and sampGetGamestate()==3 then announce_mode() end
 end
 
 local function _register_commands()
