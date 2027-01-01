@@ -3942,6 +3942,7 @@ local function _register_event_handlers()
             _points[point] = { name = point, owner = captured_by, hours = 25, known = true }
 
             _end_point_war()
+            require('src.core.CaptureRequests').after_capture()
         end
     )
 
@@ -4640,6 +4641,7 @@ local function _register_event_handlers()
             _turfs[turf].known = true
 
             _end_turf_war()
+            require('src.core.CaptureRequests').after_capture()
         end
     )
 
@@ -5496,6 +5498,8 @@ local RESPONSE_WINDOW=5
 local MUTE_SECONDS=14
 local MAX_RETRIES=2
 local MAX_LIST_WAIT=6
+local LIST_GAP=5
+local refreshes,points_due={},nil
 local points_received,points_rtt=false,nil
 -- SA-MP can report a spawned player before Horizon has even shown Login.
 -- Only gate a fresh connection. A mid-game script reload has no new welcome.
@@ -5522,6 +5526,23 @@ end
 local turf_request
 
 function Q.is_lookup(name) return commands[name]==true end
+
+-- Keep future checks separate from the send queue. A dialog received before
+-- a scheduled refresh must not cancel it. Nearby events can share one pair.
+local function schedule_refresh(due)
+    for i,at in ipairs(refreshes) do
+        if math.abs(at-due)<LIST_GAP then
+            refreshes[i]=math.min(at,due)
+            return
+        end
+        if due<at then table.insert(refreshes,i,due);return end
+    end
+    refreshes[#refreshes+1]=due
+end
+
+function Q.after_capture()
+    schedule_refresh(os.clock()+10)
+end
 
 function Q.ready_during_load(name)
     -- The list comes from the same server as /points, independent of streamed
@@ -5553,6 +5574,7 @@ end
 
 function Q.connect()
     queue,outstanding,recent={},{},{}
+    refreshes,points_due={},nil
     login_wait,clear_since=CONNECT_FALLBACK,nil
     points_received,points_rtt=false,nil
     turf_request=nil
@@ -5581,8 +5603,13 @@ local function retry(entry,due)
 end
 
 function Q.tick(send,loading)
-    if not queue[1] and not turf_request then return end
+    if not queue[1] and not turf_request and not refreshes[1] and not points_due then return end
     local now=os.clock()
+    if points_due and now>=points_due and not (turf_request and turf_request.mute_seen) then
+        Q.enqueue('points')
+        points_due=nil
+    end
+    if refreshes[1] and now>=refreshes[1] then Q.enqueue('turfs') end
     if turf_request and turf_request.deadline and now>=turf_request.deadline then
         remove(outstanding,'turfs')
         turf_request.deadline=nil
@@ -5618,6 +5645,12 @@ function Q.tick(send,loading)
     recent[entry.name]=now
     outstanding[#outstanding+1]=entry
     if entry.name=='turfs' then
+        -- Measure the gap from the actual send, even if a dialog delayed it.
+        if points_due and entry.mute_seen then points_due=now+LIST_GAP end
+        if refreshes[1] and refreshes[1]<=now then
+            repeat table.remove(refreshes,1) until not refreshes[1] or refreshes[1]>=now+LIST_GAP
+            points_due=now+LIST_GAP
+        end
         turf_request=entry
         entry.page,entry.total=1,nil
         entry.deadline=now+(entry.retries==0 and list_wait(points_rtt) or MUTE_SECONDS)
@@ -5708,8 +5741,12 @@ end
 function Q.message(text)
     local now=os.clock()
     expire(now)
-    if not login_wait and not outstanding[1] and not queue[1] and not turf_request then return end
     local plain=Rules.trim(Rules.strip(text)):gsub('^%[%d%d:%d%d:%d%d%]%s*','')
+    if plain:match('^Sign the check to receive your paycheck%.?$')
+        or plain:match('^You have 5 minutes to sign the check before it becomes invalid%.?$') then
+        schedule_refresh(now+30)
+    end
+    if not login_wait and not outstanding[1] and not queue[1] and not turf_request then return end
     if login_wait then
         if plain:match('^Welcome to Horizon Roleplay,%s+.+%.$') then
             login_ready()
@@ -7198,7 +7235,7 @@ local R=require('src.core.Rules')
 local default_roster=require('src.core.AllianceRoster')
 local Http=require('src.utils.AsyncHttpRequest')
 local json=require('dkjson')
-local U={version='1.2.8',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
+local U={version='1.2.9',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
 local base='https://garries420.github.io/LeoneMenu/'
 local skin_base='https://leone.lol/'
 local menu_url=base..'LeoneMenu.lua'
@@ -7522,7 +7559,7 @@ package.preload['src.main'] = function()
 __luapack_timestamp = __luapack_timestamp
 
 script_name("Leone Menu")
-script_version("1.2.8")
+script_version("1.2.9")
 script_authors("Kev", "Futurestunt", "Garry")
 
 local bit = require("bit")
@@ -11658,7 +11695,7 @@ end
 
 local package_check = require('src.core.Package')
 package_check.count=310
-package_check.note="Added /pcall [ID or name]. Alliance skins now update live."
+package_check.note="Turf and point timers now refresh after captures and paychecks."
 local ready, mismatch = package_check.check({
     ["lib/dkjson.lua"] = "1f56a6971ffce3021ece3afdc06163f10bee91264d0d29cc88bbbeb43cffd2d2",
     ["lib/effil.lua"] = "5685236a73337237372226bef9740a6f7cb981998912724a0e4bd326da7e96dd",
@@ -11972,7 +12009,7 @@ local ready, mismatch = package_check.check({
     ["resource/Leone Menu/tshirt.png"] = "27393db39381a38dc1bae7d9bbeaf6d10ea1d93480162f9d3f52cb05fade7021",
 })
 if not ready then
-    package_check.recover("1.2.8", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
+    package_check.recover("1.2.9", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
     return
 end
 return require('src.main')
