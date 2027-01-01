@@ -669,7 +669,9 @@ local function _register_event_handlers()
     )
 end
 
+local announced=false
 local function announce_mode()
+    announced=true
     local mode=_config.vester_mode[0]
     if mode==VESTER_MODE.AUTOMATIC then
         local header='[Leone Menu] {FFFFFF}Vester Mode: Alliance'
@@ -688,6 +690,10 @@ local function announce_mode()
     else
         msg('Vester Mode: '..(mode==VESTER_MODE.URL and 'URL' or mode==VESTER_MODE.EVENTS and 'Events' or 'Manual'))
     end
+end
+
+Updates.on_roster_update=function()
+    if announced and _config.vester_mode[0]==VESTER_MODE.AUTOMATIC and sampGetGamestate()==3 then announce_mode() end
 end
 
 local function _register_commands()
@@ -3610,7 +3616,7 @@ return PedCounter
 end
 
 package.preload['src.components.Phone'] = function()
--- Sputnik phonebook lookup, with a scoped request and the requested SMS UI.
+-- One scoped phonebook request shared by SMS and calls.
 local imgui=require('upmimgui')
 local fa=require('fAwesome7')
 local bit=require('bit')
@@ -3627,17 +3633,27 @@ local pending
 local last_sms_at=-math.huge
 local function normalized(name) return name:lower():gsub(" ","_") end
 local function bad_player() msg("Player isn't logged in or ID/name is wrong, try again") end
+local function lookup(recipient,message)
+    if pending then return msg('Please wait for the current phone lookup.') end
+    local id=Player:resolve_player_id(recipient)
+    if not id then return end
+    pending={id=id,name=sampGetPlayerNickname(id),message=message,deadline=os.clock()+6}
+    samp_send_hidden_command('number',tostring(id))
+end
 function P:register()
     Config.load('config/Leone Menu/phone.json',cfg)
     Weapons:register(cfg.weapons,function() self:save_config() end)
     sampRegisterChatCommand('pm',function(args)
         local recipient,message=args:match('^(%S+)%s+(.+)$')
         if not recipient then return msg('USAGE: /pm [Player ID / Name] [Message]') end
-        if pending then return msg('Please wait for the current phone lookup.') end
-        local id=Player:resolve_player_id(recipient);if not id then return end
-        pending={id=id,name=sampGetPlayerNickname(id),message=message,deadline=os.clock()+6}
-        samp_send_hidden_command('number',tostring(id))
+        lookup(recipient,message)
     end)
+    sampRegisterChatCommand('pcall',function(args)
+        local recipient=R.trim(args or '')
+        if recipient=='' then return msg('USAGE: /pcall [Player ID / Name]') end
+        lookup(recipient)
+    end)
+    shared.event_handler:register('SERVER_CONNECTED',function() return true end,function() pending=nil end)
     shared.event_handler:register('SEND_COMMAND',function(command)
         return command:lower():match('^/sms%s+%-?%d+%s+%S')~=nil
     end,function() last_sms_at=os.clock() end)
@@ -3646,17 +3662,24 @@ function P:register()
         if pending then
             local p=pending
             local name,number=plain:match('^%* (.-) %((%-?%d+)%)$')
-            if name and name:gsub(' ','_')==p.name then
+            if os.clock()>p.deadline then
+                pending=nil
+                msg('Phone lookup timed out. Please try again.')
+            elseif name and normalized(name)==normalized(p.name) then
                 pending=nil
                 if sampIsPlayerConnected(p.id) and sampGetPlayerNickname(p.id)==p.name then
-                    last_sms_at=os.clock()
-                    sampSendChat('/sms '..number..' '..p.message)
+                    if p.message then
+                        last_sms_at=os.clock()
+                        sampSendChat('/sms '..number..' '..p.message)
+                    else
+                        sampSendChat('/call '..number)
+                    end
                 else bad_player() end
                 return false
             elseif plain=='Invalid player specified.' then pending=nil;bad_player();return false
             elseif plain:match('^%* You cannot find .- in the phonebook!$') then
                 local who=plain:match('^%* You cannot find (.-) in the phonebook!$')
-                if who:gsub(' ','_')==p.name then pending=nil;msg(string.format("%s ({1E3348}%d{FFFFFF}) doesn't own a phone",who,p.id));return false end
+                if normalized(who)==normalized(p.name) then pending=nil;msg(string.format("%s ({1E3348}%d{FFFFFF}) doesn't own a phone",who,p.id));return false end
             end
         end
         if cfg.hide_extra[0] then
@@ -3704,9 +3727,12 @@ function P:render_ui_settings()
         imgui.Separator()
         H.toggle('Hide Extra Lines','sms_extra',cfg.hide_extra,width,'Removes cellphone emotes, text message delivered and other extra phone lines from chat.')
     end)
-    imgui.DrawChild('SMS Players',function()
+    imgui.DrawChild('SMS & Call Players',function()
         imgui.Text('CMD: /pm [Player ID / Name] [Message]')
         imgui.TextWrapped("You can use part of the player's name. If several players match, the menu lists their names and IDs before sending anything.")
+        imgui.Separator()
+        imgui.Text('CMD: /pcall [Player ID / Name]')
+        imgui.TextWrapped("You can use part of the player's name. If several players match, the menu lists their names and IDs before calling anyone.")
     end)
     Weapons:render_ui_settings()
 end
@@ -7172,7 +7198,7 @@ local R=require('src.core.Rules')
 local default_roster=require('src.core.AllianceRoster')
 local Http=require('src.utils.AsyncHttpRequest')
 local json=require('dkjson')
-local U={version='1.2.7',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
+local U={version='1.2.8',runtime=5,status='Menu update check pending',skins_status='Using bundled alliance skins',busy=false,skins_busy=false}
 local base='https://garries420.github.io/LeoneMenu/'
 local skin_base='https://leone.lol/'
 local menu_url=base..'LeoneMenu.lua'
@@ -7180,6 +7206,7 @@ local cache='config/Leone Menu/alliance-skins.html'
 local completed,http_request
 local startup_checked,manual_queued,manual_skins=false,false,false
 local next_skins_at=0
+local skin_interval=30
 local initial={68,94,62,221,214,229,234,235,261,272,43,91,76,132,137,209,212,230,236,107,195,270,269,271,106}
 U.alliance={version=2,skins=initial}
 U.sha256=require('src.utils.UpdateFiles').sha256
@@ -7198,34 +7225,85 @@ local function request(url,timeout,success,failure)
         completed=failure
     end
 end
+local function valid_manifest(m)
+    return type(m)=='table' and type(m.version)=='number' and m.version%1==0 and type(m.path)=='string'
+        and m.path:match('^skins/alliance%-skins%-%d%d%d%d%-%d%d%-%d%d_%d%d%-%d%d%-%d%d_CES?T%.html$')
+        and type(m.sha256)=='string' and #m.sha256==64 and m.sha256:match('^%x+$')
+end
+
+local cached_hash
+local function apply_skins(m,html)
+    if type(html)~='string' or #html>65536 or m.version<U.alliance.version or U.sha256(html)~=m.sha256:lower() then return end
+    local parsed=R.alliance(html)
+    if not parsed or not parsed.date or not parsed.roster or parsed.version~=m.version then return end
+    local changed=parsed.version>U.alliance.version
+    U.alliance=parsed
+    local saved=cached_hash==m.sha256 or Config.write(cache,html)
+    if saved then cached_hash=m.sha256 end
+    if changed and U.on_roster_update then U.on_roster_update() end
+    if not saved then return 'Alliance skins updated for this session only (cache unavailable)' end
+    return changed and 'Alliance skins updated' or 'Alliance skins are current'
+end
+
+-- Only a published snapshot is visible here. Polling remains independent of
+-- the live connection so a silent network failure cannot freeze the roster.
+local stream,next_poll,reconnect_at,backoff=nil,0,0,5
+local function watch_skins(now)
+    if not Http.watch or now<next_poll then return end
+    next_poll=now+0.25
+    if not stream then
+        if now<reconnect_at or sampGetGamestate()~=3 then return end
+        local ok,connection=pcall(Http.watch,skin_base..'skins/live')
+        if ok then stream=connection end
+    end
+    if stream then
+        local ok,data,done=pcall(stream.poll)
+        if ok and data then
+            local m=json.decode(data)
+            if valid_manifest(m) then
+                local status=apply_skins(m,m.html)
+                if status then
+                    U.skins_status=status
+                    next_skins_at=now+skin_interval
+                    backoff=5
+                end
+            end
+        end
+        if ok and not done then return end
+        if not ok then pcall(stream.stop) end
+        stream=nil
+    end
+    reconnect_at=now+backoff
+    backoff=math.min(120,backoff*2)
+end
+
 function U.check_skins(manual)
     if U.skins_busy or U.busy then return end
     U.skins_busy=true
-    U.skins_status='Checking alliance skins...'
+    local before=U.alliance.version
+    local fallback='Website unavailable - using the last available alliance skin list'
     local function finish(status)
         U.skins_status=status
         U.skins_busy=false
-        if manual then msg(U.skins_status) end
+        if manual then msg(status) end
     end
     local function check_feed(feed,unavailable)
-        request(feed..'skins/latest.json',20,function(res)
+        request(feed..'skins/latest.json',15,function(res)
             local m=res.status_code==200 and json.decode(res.text)
-            if type(m)~='table' or type(m.version)~='number' or m.version%1~=0 or type(m.path)~='string'
-                or not m.path:match('^skins/alliance%-skins%-%d%d%d%d%-%d%d%-%d%d_%d%d%-%d%d%-%d%d_CES?T%.html$')
-                or type(m.sha256)~='string' or #m.sha256~=64 or not m.sha256:match('^%x+$') then return unavailable() end
-            if m.version<U.alliance.version then return unavailable() end
-            if m.version==U.alliance.version and U.alliance.date then return finish('Alliance skins are current') end
-            request(feed..m.path,20,function(page)
-                local parsed=page.status_code==200 and U.sha256(page.text)==m.sha256:lower() and R.alliance(page.text)
-                if not parsed or not parsed.date or not parsed.roster or parsed.version~=m.version or parsed.version<U.alliance.version then return unavailable() end
-                if not Config.write(cache,page.text) then return finish('Could not save skin update; previous list retained') end
-                U.alliance=parsed
-                finish('Alliance skins updated')
+            if not valid_manifest(m) or m.version<U.alliance.version then return unavailable() end
+            if m.version==U.alliance.version and U.alliance.date and cached_hash==m.sha256 then
+                return finish(feed==skin_base and 'Alliance skins are current' or fallback)
+            end
+            request(feed..m.path,15,function(page)
+                local status=page.status_code==200 and apply_skins(m,page.text)
+                if not status then return unavailable() end
+                finish(feed==skin_base and status or fallback)
             end,unavailable)
         end,unavailable)
     end
     check_feed(skin_base,function()
-        check_feed(base,function() finish('Using the last available alliance skin list') end)
+        if U.alliance.version>before then return finish(U.skins_status) end
+        check_feed(base,function() finish(U.alliance.version>before and U.skins_status or fallback) end)
     end)
 end
 local Package=require('src.core.Package')
@@ -7324,16 +7402,26 @@ function U.start(resumed)
     if fallback and fallback.version>=U.alliance.version then U.alliance=fallback end
     local saved=Config.read(cache)
     local parsed=saved and R.alliance(saved)
-    if parsed and parsed.version>=U.alliance.version then U.alliance=parsed end
+    if parsed and parsed.version>=U.alliance.version then
+        U.alliance=parsed
+        if parsed.date and parsed.roster then cached_hash=U.sha256(saved) end
+        U.skins_status='Using saved alliance skins'
+    end
+    if Http.watch then
+        addEventHandler('onScriptTerminate',function(scr)
+            if scr==thisScript() and stream then stream.stop();stream=nil end
+        end)
+    end
 end
 
 function U.request_check()
-    if U.busy or U.skins_busy then return end
+    if U.busy or U.pending then return end
     manual_queued=true
     if not startup_checked then U.status='Update check queued until startup finishes' end
 end
 
 function U.tick(ready)
+    watch_skins(os.clock())
     if not ready then return end
     if http_request and http_request:poll() then http_request=nil end
     if completed then
@@ -7349,10 +7437,10 @@ function U.tick(ready)
         startup_checked=true
         manual_skins=manual_queued
         manual_queued=false
-        next_skins_at=now
+        if manual_skins then next_skins_at=now end
         U.check_menu(manual_skins)
-    elseif now>=next_skins_at then
-        next_skins_at=now+3600
+    elseif manual_skins or now>=next_skins_at then
+        next_skins_at=now+skin_interval
         U.check_skins(manual_skins)
         manual_skins=false
     end
@@ -7434,7 +7522,7 @@ package.preload['src.main'] = function()
 __luapack_timestamp = __luapack_timestamp
 
 script_name("Leone Menu")
-script_version("1.2.7")
+script_version("1.2.8")
 script_authors("Kev", "Futurestunt", "Garry")
 
 local bit = require("bit")
@@ -9588,7 +9676,7 @@ local sections={
     {'capture','Regroup checker','Checks the surrounding area for our own members','Quick usage - /rgcheck','RGCHECK'},
     {'capture','Position##capture','Turf and point overlay position and scroll wheel size','Overlay Style - Stacked and Vertical','Reset size of turf and point overlays'},
     {'phone','Phone','Show Player ID','Colorize Name','Hide Extra Lines'},
-    {'phone','SMS Players','Send SMS - /pm'},
+    {'phone','SMS & Call Players','Send SMS - /pm','Call a player - /pcall'},
     {'phone','Weapons','Aim and sell weapons - /sellgun','Craft weapons for yourself - /makegun','Auto accept weapons if offered at 1$ or 0$'}
 }
 function S.find(query,pages)
@@ -10767,10 +10855,10 @@ package.preload['src.utils.AsyncHttpRequest'] = function()
 -- Sputnik asynchronous request API, using Windows' certificate-validated HTTPS.
 local effil=require('effil')
 local A={};A.__index=A
-function A:new(method,url,args,timeout,poll_externally)
+function A:new(method,url,args,timeout,poll_externally,stream)
     local self=setmetatable({resolve=function() end,reject=function() end,finish=function() end,
         started=os.time(),timeout=timeout or 20},A)
-    self.task=effil.thread(function(url)
+    self.task=effil.thread(function(url,stream)
         local ffi=require('ffi')
         ffi.cdef[[
         int __stdcall MultiByteToWideChar(unsigned int,unsigned long,const char*,int,unsigned short*,int);
@@ -10783,6 +10871,9 @@ function A:new(method,url,args,timeout,poll_externally)
         int __stdcall WinHttpQueryHeaders(void*,unsigned long,const unsigned short*,void*,unsigned long*,unsigned long*);
         int __stdcall WinHttpReadData(void*,void*,unsigned long,unsigned long*);
         int __stdcall WinHttpCloseHandle(void*);
+        int __stdcall WinHttpSetOption(void*,unsigned long,void*,unsigned long);
+        void* __stdcall WinHttpWebSocketCompleteUpgrade(void*,uintptr_t);
+        unsigned long __stdcall WinHttpWebSocketReceive(void*,void*,unsigned long,unsigned long*,int*);
         ]]
         local w=ffi.load('winhttp');local k=ffi.load('kernel32')
         local function wide(s) local n=k.MultiByteToWideChar(65001,0,s,#s,nil,0);local b=ffi.new('unsigned short[?]',n+1);k.MultiByteToWideChar(65001,0,s,#s,b,n);return b end
@@ -10795,11 +10886,38 @@ function A:new(method,url,args,timeout,poll_externally)
             w.WinHttpSetTimeouts(session,5000,5000,10000,10000)
             local conn=w.WinHttpConnect(session,wide(host),443,0);assert(conn~=nil,'Connection failed');handles[#handles+1]=conn
             local req=w.WinHttpOpenRequest(conn,wide('GET'),wide(route),nil,nil,nil,0x00800000);assert(req~=nil,'Request failed');handles[#handles+1]=req
+            if stream then
+                assert(w.WinHttpSetOption(req,114,nil,0)~=0,'WebSocket upgrade unavailable')
+                if stream.stop then return end
+            end
             assert(w.WinHttpSendRequest(req,nil,0,nil,0,0,0)~=0,'HTTPS send failed')
             assert(w.WinHttpReceiveResponse(req,nil)~=0,'HTTPS receive failed')
             local status=ffi.new('unsigned long[1]');local size=ffi.new('unsigned long[1]',4)
             assert(w.WinHttpQueryHeaders(req,0x20000013,nil,status,size,nil)~=0,'No HTTP status')
             local buf=ffi.new('char[32768]');local read=ffi.new('unsigned long[1]');local chunks={};local total=0
+            if stream then
+                assert(status[0]==101,'WebSocket refused')
+                local socket=w.WinHttpWebSocketCompleteUpgrade(req,0)
+                assert(socket~=nil,'WebSocket upgrade failed')
+                w.WinHttpCloseHandle(table.remove(handles))
+                handles[#handles+1]=socket
+                w.WinHttpSetOption(socket,115,ffi.new('unsigned long[1]',200),4) -- short close timeout
+                local kind=ffi.new('int[1]')
+                stream.handle:push(tonumber(ffi.cast('uintptr_t',socket)))
+                stream.opened=true
+                while not stream.stop do
+                    if w.WinHttpWebSocketReceive(socket,buf,32768,read,kind)~=0 then break end
+                    if kind[0]~=2 and kind[0]~=3 then break end
+                    total=total+tonumber(read[0])
+                    if total>65536 then break end
+                    chunks[#chunks+1]=ffi.string(buf,read[0])
+                    if kind[0]==2 then
+                        stream.latest=table.concat(chunks)
+                        chunks={};total=0
+                    end
+                end
+                return
+            end
             repeat
                 assert(w.WinHttpReadData(req,buf,32768,read)~=0,'HTTPS read failed')
                 total=total+tonumber(read[0]);assert(total<=4194304,'Response exceeds 4 MB')
@@ -10807,14 +10925,39 @@ function A:new(method,url,args,timeout,poll_externally)
             until read[0]==0
             return {status_code=tonumber(status[0]),text=table.concat(chunks)}
         end)
+        -- Wait for any concurrent shutdown to return the handle before freeing it.
+        if stream and stream.opened then stream.handle:pop() end
         close();return ok,result
-    end)(url)
+    end)(url,stream)
     if not poll_externally then
         lua_thread.create(function()
             while not self:poll() do wait(20) end
         end)
     end
     return self
+end
+function A.watch(url)
+    local stream=effil.table()
+    stream.handle=effil.channel(1)
+    local request=A:new('GET',url,nil,nil,true,stream)
+    local last
+    return {
+        poll=function()
+            local status=request.task:status()
+            local data=stream.latest
+            if data==last then data=nil else last=data end
+            return data,status=='completed' or status=='failed' or status=='canceled'
+        end,
+        stop=function()
+            stream.stop=true
+            local h=stream.handle:pop(0)
+            if not h then return end
+            local ffi=require('ffi')
+            pcall(ffi.cdef,'unsigned long __stdcall WinHttpWebSocketClose(void*,unsigned short,void*,unsigned long);')
+            pcall(function() ffi.load('winhttp').WinHttpWebSocketClose(ffi.cast('void*',h),1000,nil,0) end)
+            stream.handle:push(h)
+        end
+    }
 end
 function A:poll()
     local task=self.task
@@ -11515,7 +11658,7 @@ end
 
 local package_check = require('src.core.Package')
 package_check.count=310
-package_check.note="Hotfix - Turf and point overlays now appear closer together after login."
+package_check.note="Added /pcall [ID or name]. Alliance skins now update live."
 local ready, mismatch = package_check.check({
     ["lib/dkjson.lua"] = "1f56a6971ffce3021ece3afdc06163f10bee91264d0d29cc88bbbeb43cffd2d2",
     ["lib/effil.lua"] = "5685236a73337237372226bef9740a6f7cb981998912724a0e4bd326da7e96dd",
@@ -11829,7 +11972,7 @@ local ready, mismatch = package_check.check({
     ["resource/Leone Menu/tshirt.png"] = "27393db39381a38dc1bae7d9bbeaf6d10ea1d93480162f9d3f52cb05fade7021",
 })
 if not ready then
-    package_check.recover("1.2.7", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
+    package_check.recover("1.2.8", "f466338d1a1733d28b303f42001cdc878ac57f80e6ed54d7db29883863bc7a08", mismatch)
     return
 end
 return require('src.main')
